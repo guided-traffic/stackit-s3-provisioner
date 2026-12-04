@@ -28,9 +28,13 @@ product stands on Layer 1 holding.
 Every control-plane call in the StackIT Object Storage API carries a project id, and a
 service-account token carries roles only inside its own project. A call into a foreign project is
 refused by the provider before any operator logic runs, so no defect in this codebase can reach a
-second project's data. One operator deployment is bound to exactly one project, and the binding
-is the mounted service-account key itself — there is no project setting and no `Bucket` field that
-selects a project ([ADR 0005](../adr/0005-the-operator-serves-one-project-in-one-region.md) D1).
+second project's data. One operator deployment is bound to exactly one project: the project id it
+is configured with (`--stackit-project-id`, chart `stackit.serviceAccountKey.projectIdKey`), or, when
+none is configured, the `projectId` the mounted service-account key names. No `Bucket` field selects
+a project ([ADR 0005](../adr/0005-the-operator-serves-one-project-in-one-region.md) D1,
+[ADR 0019](../adr/0019-the-project-is-configured-and-the-keys-projectid-is-only-a-cross-check.md)).
+Either way the key is what the provider authorises, so the configured id decides only where the
+operator *asks*, never what it can reach.
 
 This was measured, not assumed. On 2026-06-30 two service accounts in two projects of the same
 organisation were pointed at each other against the real API: cross-project *list*, *create* and
@@ -62,7 +66,7 @@ forbidden regardless of convenience
 ([ADR 0005](../adr/0005-the-operator-serves-one-project-in-one-region.md) D5). See
 [H-1](#h-1-an-organisation-level-role-dissolves-layer-1-and-nothing-here-can-see-it). A second way
 to end up serving the wrong project — mounting a key for a project nobody intended — is
-[H-6](#h-6-nothing-declares-which-project-a-deployment-is-supposed-to-serve).
+[H-6](#h-6-a-wrong-key-is-caught-only-when-the-project-is-configured-and-the-key-names-its-own).
 
 ## Layer 2: separation inside one project
 
@@ -478,31 +482,51 @@ bucket, compare the action it attempted against the list in this page's `<detail
 suspecting the credential. The inclusion criterion that decides whether such an action may be added
 is in [../developer/bucket-policy.md](../developer/bucket-policy.md).
 
-### H-6 Nothing declares which project a deployment is supposed to serve
+### H-6 A wrong key is caught only when the project is configured and the key names its own
 
-**Mechanism:** Layer 1's binding. The project id is read from the `projectId` field of the mounted
-service-account key and from nowhere else; there is no project setting and no `Bucket` field that
-selects one ([ADR 0005](../adr/0005-the-operator-serves-one-project-in-one-region.md) D1).
+**Mechanism:** Layer 1's binding. The project id comes from `--stackit-project-id` /
+`STACKIT_PROJECT_ID` (chart `stackit.serviceAccountKey.projectIdKey`, a data key in the key's own
+Secret) and, when that is unset, from the `projectId` field of the mounted service-account key; no
+`Bucket` field selects one
+([ADR 0019](../adr/0019-the-project-is-configured-and-the-keys-projectid-is-only-a-cross-check.md)).
+With both present they are compared, and a key that names a different project than the configured
+one is refused — at startup (`parseAccount` in [stackit/client.go](../../stackit/client.go)) and on
+reload (`KeyReloader.tick` in [stackit/keyreload.go](../../stackit/keyreload.go)).
 **Adversary:** none required — like [H-1](#h-1-an-organisation-level-role-dissolves-layer-1-and-nothing-here-can-see-it)
 this is a misconfiguration, and it is the mirror image of it. In H-1 the boundary dissolves; here the
 boundary holds perfectly, around the wrong project.
-**Live today:** yes, and undetected at the moment the mistake is made. There is no setting to
-declare the expected project id and no check at startup that the mounted key matches it
-([ADR 0005](../adr/0005-the-operator-serves-one-project-in-one-region.md), *Residual risks*). One
-check does run later, against candidate keys only; it is described below and it does not close this.
+**Live today:** in two cases, and closed in the third:
 
-Mounting the wrong key moves an entire cluster's provisioning into a different project, and no
-configuration looks wrong while it happens: the chart references a Secret by name, the key inside it
-is opaque, and every `Bucket` reconciles to `Ready` in the project the key names. The buckets are
-correctly isolated from each other and from that project's other tenants — they are simply in a
-project that cluster was never meant to touch, alongside whoever else is a tenant of it. The project
-binding is also fixed for the process lifetime, so the mistake persists until someone restarts the
-operator with a corrected key
+| Deployment | Wrong key mounted | What happens |
+| --- | --- | --- |
+| Project configured | names its own (other) project | **Closed.** Refused at every start, and on reload; the pod crash-loops rather than adopt it |
+| Project configured | names no project — the shape of keys created since 2026-12-04 | **Live.** Nothing in the key to compare. It is used against the configured project, and the provider's authorisation answers the control-plane calls with `403` (measured for list, create and delete across projects on 2026-06-30) |
+| No project configured | either shape | **Live**, as before: at startup the operator serves whatever project the key names, or fails when it names none; on reload a key naming another project, or none, is refused ([ADR 0005](../adr/0005-the-operator-serves-one-project-in-one-region.md), *Residual risks*) |
+
+In the open configured case the outcome is loud rather than silent — no bucket lands in the wrong
+project, every reconcile fails instead — but nothing names the cause, and it is reached through a
+reload as well as a restart: with a configured project the reload's project check passes a candidate
+without a `projectId`, and the probe that remains is `GetServiceStatus`, which answered `200` for real
+projects outside a key's reach when it was measured on 2026-08-25
+([../developer/provider-errors.md](../developer/provider-errors.md)). That a foreign key without a
+`projectId` is therefore *adopted* on reload, and only then fails every call, is a reading of the code
+and of that measurement, not verified for this case
+([ADR 0019](../adr/0019-the-project-is-configured-and-the-keys-projectid-is-only-a-cross-check.md),
+*Residual risks*).
+
+In the unconfigured case, mounting the wrong key moves an entire cluster's provisioning into a
+different project, and no configuration looks wrong while it happens: the chart references a Secret
+by name, the key inside it is opaque, and every `Bucket` reconciles to `Ready` in the project the key
+names. The buckets are correctly isolated from each other and from that project's other tenants —
+they are simply in a project that cluster was never meant to touch, alongside whoever else is a
+tenant of it. The project binding is also fixed for the process lifetime, so the mistake persists
+until someone restarts the operator with a corrected key
 ([ADR 0005](../adr/0005-the-operator-serves-one-project-in-one-region.md) D8).
 
-**The runtime check, and exactly what it buys.** The operator re-reads its key file while it runs,
-and a candidate key whose `projectId` differs from the one the *running process* loaded at start is
-refused: nothing is swapped, the running key stays in use, and
+**The runtime check, and exactly what it buys without a configured project.** The operator re-reads
+its key file while it runs, and a candidate key whose `projectId` differs from the project the
+*running process* resolved at start is refused, as is one that names no project at all: nothing is
+swapped, the running key stays in use, and
 `stackit_s3_provisioner_sa_key_reload_failing` goes to `1`
 ([ADR 0016](../adr/0016-the-service-account-key-is-reloaded-only-after-it-is-proven.md) D4). So a
 live operator cannot be re-pointed at another project by a write to its Secret — and that is the
@@ -510,8 +534,8 @@ whole of it. The reference point is the previous process's own memory, so a rest
 that comes up with a foreign key mounted has nothing to compare against and adopts whatever the file
 says. That is the path a botched Secret update leads to rather than an exotic one, because a refused
 rotation invites exactly that restart: the operator will not take the new key, and restarting it is
-the obvious way to make it. The check is one string comparison with no state and no configuration,
-and it is kept on those terms, not because it protects anything.
+the obvious way to make it. A configured project is what carries the reference point across that
+restart.
 
 **What bounds the damage is
 [ADR 0015](../adr/0015-a-provisioned-bucket-is-never-re-created-implicitly.md), not that check.** A
@@ -522,13 +546,17 @@ unlike the `projectId` comparison it survives every restart. It does not help a 
 *while* a foreign key is in use: that one has no history to contradict and is provisioned in
 whatever project the key names.
 
-**What an operator can do meanwhile:** read the `projectId` out of the key before installing it and
-compare it against the project this cluster is meant to serve, then repeat that comparison on every
-key replacement. A replacement is the moment the two can drift apart, and it is no longer also a
-restart somebody watches — a proven key is picked up on its own — so the comparison has to be a step
-in the rotation procedure ([../operations/credentials.md](../operations/credentials.md)) rather than
-a side effect of a pod coming back. Running one project per cluster keeps the damage of a swap to
-the two projects involved.
+**What an operator can do meanwhile:** configure the project — store the project id in the key's
+Secret and set `stackit.serviceAccountKey.projectIdKey`
+([../operations/configuration.md](../operations/configuration.md#the-project-and-where-it-comes-from)).
+That closes the case of a key that names its project. For a key that names none, there is nothing in
+the file to read, so confirm in the StackIT portal that the service account the key was issued for
+belongs to the project this cluster is meant to serve, and do it on every key replacement. A
+replacement is the moment the two can drift apart, and it is no longer also a restart somebody
+watches — a proven key is picked up on its own — so the comparison has to be a step in the rotation
+procedure ([../operations/credentials.md](../operations/credentials.md)) rather than a side effect of
+a pod coming back. Running one project per cluster keeps the damage of a swap to the two projects
+involved.
 
 ## What this does not cover
 

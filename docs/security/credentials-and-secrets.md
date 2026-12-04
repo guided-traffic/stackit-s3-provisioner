@@ -37,8 +37,8 @@ plane, not as a narrower counterpart to the service-account key.
 ## The service-account key is the project's master credential
 
 The key is a JSON document carrying an RSA **private key** inline, under
-`credentials.privateKey`. The operator parses only two fields out of it —
-`projectId` and `credentials.iss` (`LoadAccount` in
+`credentials.privateKey`. The operator parses only three fields out of it — `credentials.iss`,
+`validUntil` and, where the key still carries it, `projectId` (`parseAccount` in
 [stackit/client.go](../../stackit/client.go)) — and hands the file path to the vendor SDK, which
 reads the whole file and signs a JWT with the private key to obtain short-lived bearer tokens.
 Possession of the file is possession of the project.
@@ -48,6 +48,12 @@ already exist. `stackit.serviceAccountKey.secretName` (# default `""`) names it 
 `stackit.serviceAccountKey.secretKey` (# default `sa-key.json`) names the data key; the Secret is
 mounted read-only at `/etc/stackit/` and the path is passed as `--stackit-sa-key-path`
 (see [deploy/helm/stackit-s3-provisioner/templates/deployment.yaml](../../deploy/helm/stackit-s3-provisioner/templates/deployment.yaml)).
+The same Secret carries the project id the deployment serves, under the data key
+`stackit.serviceAccountKey.projectIdKey` (# default `""`) names; the kubelet resolves it into
+`STACKIT_PROJECT_ID` when the container starts. The project id is not secret, but it decides which
+project the deployment is bound to, so it is exactly as trusted as the key next to it: whoever can
+write this Secret can change both, and a changed project id takes effect at the next restart
+([ADR 0019](../adr/0019-the-project-is-configured-and-the-keys-projectid-is-only-a-cross-check.md)).
 Leaving `secretName` empty is a supported mode, not a misconfiguration: the operator then runs in
 skeleton mode and makes no cloud call at all. Because the key arrives as a volume, the operator
 never reads it through the API server, and nothing in the cluster has to grant it access to that
@@ -79,9 +85,9 @@ credential leaks; what the writer gains is an outbound request from the operator
 position, which is a `NetworkPolicy` question and not a credential one. Who can write it is
 [rbac-and-privilege.md](rbac-and-privilege.md), and it is unchanged.
 
-**A candidate is refused rather than adopted if it cannot be proven.** It must parse, carry a
-`projectId`, name the same project the running process started with, be usable key material, and
-mint a token. A refusal is a complete no-op — the running credential stays — which is what stops a
+**A candidate is refused rather than adopted if it cannot be proven.** It must parse, pass the
+project rule the running process started under — name no other project than the one it is bound to,
+and name one at all when no project is configured — be usable key material, and mint a token. A refusal is a complete no-op — the running credential stays — which is what stops a
 truncated write or an already-revoked key from taking a healthy operator down within a poll
 interval. The residual risk is the opposite one, and it is H-25 below: a refusal is quiet from the
 outside, so it has to be alarmed on rather than noticed.
@@ -114,18 +120,27 @@ compiling. The published image is distroless and contains only the compiled bina
 slipped past `.dockerignore` would sit in a build-stage layer rather than the shipped one; that is
 a smaller leak, not a safe one.
 
-**A valid key for the wrong project is not a refusal, and it is now reported per `Bucket`.**
-Pointing the operator at a key for a different project authenticates cleanly: every call succeeds,
-and the operator's own buckets are simply not in the project it now serves. Each
+**A valid key for the wrong project is not a refusal, and it is now reported per `Bucket`.** This
+holds for a deployment that configures no project. With
+`stackit.serviceAccountKey.projectIdKey` set, a wrong key that names its project is refused at
+startup and on reload and never comes into use, and one that names none authenticates but is
+answered `403` into the configured project — not verified live for that exact case, and on reload
+probably adopted first ([ADR 0019](../adr/0019-the-project-is-configured-and-the-keys-projectid-is-only-a-cross-check.md)).
+Without a configured project, pointing the operator at a key for a different project authenticates
+cleanly: every call succeeds, and the operator's own buckets are simply not in the project it now
+serves. Each
 already-provisioned `Bucket` then reports its bucket as gone — `Ready=False`, reason
 `BucketMissing` — instead of being re-provisioned as an empty bucket with a fresh credentials group
 and a fresh key, which is what the operator used to do to the whole fleet at once
 ([ADR 0015](../adr/0015-a-provisioned-bucket-is-never-re-created-implicitly.md) D1; what the
 operator accepts as the provider's own answer, rather than as a failure to reach it, is in
 [ownership-and-attribution.md](ownership-and-attribution.md)). No reconcile destroys anything while
-the wrong key is in use, and the fleet recovers by itself once the right one is back in the process
-— which no longer takes a restart, because the operator picks the corrected key up from the mounted
-file within the poll window.
+the wrong key is in use, and the fleet recovers by itself once the right one is back in the process.
+That takes a restart: a wrong key only comes into use at a start, the process is then bound to the
+wrong key's project, and a reload refuses the corrected key — as naming a foreign project, or, when
+it names none, because no project is configured (`parseAccount` in
+[stackit/client.go](../../stackit/client.go) and `(*Client).reload` in
+[stackit/keyreload.go](../../stackit/keyreload.go)).
 That covers reconciles only: a `Bucket` *deleted* meanwhile still tears down, and its teardown reads
 the bucket as absent through the same project listing, so it skips the empty check and the bucket
 delete, removes the workload Secret and drops the finalizer, leaving the real bucket and its

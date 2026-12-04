@@ -23,12 +23,16 @@ import (
 const RegionEU01 = "eu01"
 
 // Account is the minimal view of a STACKIT service-account key file we need:
-// the embedded projectId plus the SA identity (for logging). The same file is
-// also handed to the SDK for key-flow authentication.
+// the project the deployment serves plus the SA identity (for logging). The
+// same file is also handed to the SDK for key-flow authentication.
 type Account struct {
 	ProjectID string
-	Issuer    string
-	KeyPath   string
+	// ProjectConfigured is true when ProjectID came from configuration rather
+	// than from the key's own projectId. A reload applies the same rule the
+	// start did, so it has to know which one that was (ADR 0019 D2, D4).
+	ProjectConfigured bool
+	Issuer            string
+	KeyPath           string
 	// ValidUntil is the key's own expiry, as the provider stamped it into the
 	// file. It is nil when the file carries no validUntil — a real shape, not an
 	// error: the provider omits it for some key types, and the operator then
@@ -38,8 +42,9 @@ type Account struct {
 
 // keyDoc is the part of a service-account key file this operator parses itself.
 // The SDK parses the rest (and the RSA material); these three fields are the
-// ones no SDK type exposes — projectId is not even part of the SDK's own key
-// struct.
+// ones no SDK type exposes. projectId is in no SDK model at all: the API used to
+// return it as an undocumented extra and keys created since late 2026 lack it,
+// so it is optional here and only cross-checked when present (ADR 0005 D1).
 type keyDoc struct {
 	ProjectID   string     `json:"projectId"`
 	ValidUntil  *time.Time `json:"validUntil"`
@@ -48,9 +53,11 @@ type keyDoc struct {
 	} `json:"credentials"`
 }
 
-// LoadAccount reads a STACKIT SA key JSON file and extracts the projectId.
-// The RSA private key stays in the file and is consumed only by the SDK.
-func LoadAccount(keyPath string) (Account, error) {
+// LoadAccount reads a STACKIT SA key JSON file and resolves the project the
+// deployment serves. project is the configured project id, or "" to take it
+// from the key's own projectId. The RSA private key stays in the file and is
+// consumed only by the SDK.
+func LoadAccount(keyPath, project string) (Account, error) {
 	// keyPath is operator-supplied configuration (CLI flag / env var / mounted
 	// Secret path), not attacker-controlled input — directory traversal is not a
 	// concern here.
@@ -58,13 +65,18 @@ func LoadAccount(keyPath string) (Account, error) {
 	if err != nil {
 		return Account{}, fmt.Errorf("read key file: %w", err)
 	}
-	return parseAccount(raw, keyPath)
+	return parseAccount(raw, keyPath, project)
 }
 
 // parseAccount derives an Account from the raw bytes of a key file. It takes
 // bytes rather than a path so that a reload can hash, parse and hand the SDK
 // one single read of a file that may be being rewritten underneath it.
-func parseAccount(raw []byte, keyPath string) (Account, error) {
+//
+// project is the project the caller expects, or "" for none. The configured
+// project wins; a projectId inside the key is then only a cross-check, and a
+// key naming a different project is refused rather than silently re-binding
+// the deployment (ADR 0005 D1, D7).
+func parseAccount(raw []byte, keyPath, project string) (Account, error) {
 	if len(raw) == 0 {
 		return Account{}, fmt.Errorf("key file %s is empty", keyPath)
 	}
@@ -72,14 +84,23 @@ func parseAccount(raw []byte, keyPath string) (Account, error) {
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return Account{}, fmt.Errorf("parse key file %s: %w", keyPath, err)
 	}
-	if doc.ProjectID == "" {
-		return Account{}, fmt.Errorf("key file %s has no projectId field", keyPath)
+	configured := project != ""
+	switch {
+	case project == "" && doc.ProjectID == "":
+		return Account{}, fmt.Errorf("key file %s has no projectId field and no project id is configured "+
+			"(--stackit-project-id / STACKIT_PROJECT_ID)", keyPath)
+	case project == "":
+		project = doc.ProjectID
+	case doc.ProjectID != "" && doc.ProjectID != project:
+		return Account{}, fmt.Errorf("key file %s names project %s, the operator is bound to %s",
+			keyPath, doc.ProjectID, project)
 	}
 	return Account{
-		ProjectID:  doc.ProjectID,
-		Issuer:     doc.Credentials.Iss,
-		KeyPath:    keyPath,
-		ValidUntil: doc.ValidUntil,
+		ProjectID:         project,
+		ProjectConfigured: configured,
+		Issuer:            doc.Credentials.Iss,
+		KeyPath:           keyPath,
+		ValidUntil:        doc.ValidUntil,
 	}, nil
 }
 
@@ -170,14 +191,14 @@ func (c *Client) newKeyFlowAPIClient(content []byte) (*objectstorage.APIClient, 
 // The account is re-derived from the very bytes the SDK client is built from,
 // rather than trusted from acc, so the parsed account, the content hash and the
 // live credential can never disagree — the same invariant a reload relies on.
-// acc supplies the path and nothing else.
+// acc supplies the path and, when it was configured, the project.
 func NewClient(acc Account, region string) (*Client, error) {
 	c := &Client{region: region}
 	raw, hash, err := readKeyFile(acc.KeyPath)
 	if err != nil {
 		return nil, err
 	}
-	loaded, err := parseAccount(raw, acc.KeyPath)
+	loaded, err := parseAccount(raw, acc.KeyPath, acc.configuredProject())
 	if err != nil {
 		return nil, err
 	}
@@ -212,6 +233,15 @@ func NewClientWithEndpoint(projectID, region, endpoint string) (*Client, error) 
 	c := &Client{region: region, endpoint: endpoint}
 	c.state.Store(&clientState{api: api, account: Account{ProjectID: projectID}})
 	return c, nil
+}
+
+// configuredProject is the project to hand parseAccount as the expectation:
+// the configured one, or "" when the project was taken from the key.
+func (a Account) configuredProject() string {
+	if a.ProjectConfigured {
+		return a.ProjectID
+	}
+	return ""
 }
 
 // ProjectID returns the project this client is bound to. A reload may not

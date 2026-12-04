@@ -15,15 +15,18 @@ sync of an installed release is a no-op, [gitops.md](gitops.md).
 ## What one release is, and what it is bound to
 
 One operator deployment serves exactly **one StackIT project in exactly one region**. The project
-comes from the service-account key, the region from `stackit.region`, and both are resolved once at
-process start — changing either takes effect on the next restart, not before
+comes from the project id in the key's Secret (`stackit.serviceAccountKey.projectIdKey`), or, when
+that is empty, from the service-account key's own `projectId`
+([ADR 0019](../adr/0019-the-project-is-configured-and-the-keys-projectid-is-only-a-cross-check.md));
+the region comes from `stackit.region`. Both are resolved once at process start — changing either
+takes effect on the next restart, not before
 ([ADR 0005](../adr/0005-the-operator-serves-one-project-in-one-region.md) D1, D2, D8). The key
 *material* is the one exception: the operator re-reads the mounted file while it runs and swaps to a
 replacement once it has proven that replacement works, so rotating the credential needs no restart
 ([ADR 0016](../adr/0016-the-service-account-key-is-reloaded-only-after-it-is-proven.md)). That
-cannot move the release, because a candidate naming a different project is refused for as long as
-the process lives — a guardrail for one process lifetime and not a boundary, as that record's D4
-says. A second project or a second region means a second release with its own key, its own namespace
+cannot move the release, because a candidate naming a different project is refused. With
+`projectIdKey` set the refusal repeats at every start; without it, it holds for one process lifetime
+only. Either way it is a cross-check and not a boundary, as that record's D4 says. A second project or a second region means a second release with its own key, its own namespace
 and its own bootstrap admin credential; two operators must never share a project, because they would contend
 for the same project-wide admin identity ([ADR 0005](../adr/0005-the-operator-serves-one-project-in-one-region.md) D9).
 
@@ -74,9 +77,11 @@ helm repo update
 # 1. The release namespace. It is also where the operator keeps its admin credential.
 kubectl create namespace stackit-s3-provisioner-system   # example
 
-# 2. The StackIT service-account key (key flow, RSA private key embedded in the JSON).
+# 2. The StackIT service-account key (key flow, RSA private key embedded in the JSON),
+#    and next to it the id of the project the operator provisions in.
 kubectl -n stackit-s3-provisioner-system create secret generic stackit-sa-key \
-  --from-file=sa-key.json=./account.json
+  --from-file=sa-key.json=./account.json \
+  --from-literal=project-id=00000000-0000-0000-0000-000000000000   # example
 
 # 3. The release.
 helm install stackit-s3-provisioner stackit-s3-provisioner/stackit-s3-provisioner \
@@ -92,6 +97,9 @@ stackit:
   serviceAccountKey:
     secretName: stackit-sa-key        # the Secret created above; empty = skeleton mode
     secretKey: sa-key.json            # default; mounted at /etc/stackit/<secretKey>
+    # The data key in that Secret holding the project id. Empty ("" # default) takes the
+    # project from the key file's projectId, which keys created since 2026-12-04 lack.
+    projectIdKey: project-id          # example
 
 # The identity written into every provisioned bucket's managed-by tag. Changing it after
 # buckets exist makes the operator treat its own buckets as foreign; a DR restore into a
@@ -109,8 +117,10 @@ leaderElection:
 driftResyncInterval: "10m"            # default
 ```
 
-Everything else has a working default. The two identity-bearing values —
-`stackit.serviceAccountKey.secretName` and `ownership.name` — are the ones a restore has to
+Everything else has a working default. Why `projectIdKey` is set although it has a default, and
+what a deployment without it faces at its next key rotation, is
+[configuration.md](configuration.md#the-project-and-where-it-comes-from). The two identity-bearing
+values — `stackit.serviceAccountKey.secretName` and `ownership.name` — are the ones a restore has to
 reproduce exactly; see [bucket-naming.md](bucket-naming.md) for the rest of that set.
 
 ### Verify the installation
@@ -125,7 +135,7 @@ kubectl -n $NS rollout status deploy/stackit-s3-provisioner
 
 # 2. The binding is the one you meant. This line is only logged when a key was loaded.
 kubectl -n $NS logs deploy/stackit-s3-provisioner | grep "StackIT client configured"
-#   ... "project": "<projectId from the key>", "region": "eu01"
+#   ... "project": "<the configured project id, or without projectIdKey the key's projectId>", "region": "eu01"
 
 # 3. The CRD is served.
 kubectl get crd buckets.stackit-bucket.gtrfc.com
@@ -201,6 +211,7 @@ spec:
       region: eu01                   # default
       serviceAccountKey:
         secretName: stackit-sa-key   # the Secret below, same namespace as the release
+        projectIdKey: project-id     # example; the data key below holding the project id
 ```
 
 The key Secret ships next to the `HelmRelease`, encrypted in Git — it contains a usable RSA private
@@ -217,7 +228,12 @@ metadata:
 stringData:
   sa-key.json: |                             # default key name (stackit.serviceAccountKey.secretKey)
     { … service-account key JSON … }
+  project-id: 00000000-0000-0000-0000-000000000000   # example; the key projectIdKey names
 ```
+
+The project id is not secret, but it travels in this Secret so that whatever creates the key also
+writes the project it belongs to, and the GitOps repository carries no per-cluster project id
+([ADR 0019](../adr/0019-the-project-is-configured-and-the-keys-projectid-is-only-a-cross-check.md)).
 
 At rest in the cluster it is a plain Secret, so it is protected by whatever the cluster's etcd
 encryption and namespace RBAC provide and by nothing else — see
@@ -232,8 +248,10 @@ Three Flux-specific notes:
   (`MountVolume.SetUp failed for volume "stackit-sa-key": secret "stackit-sa-key" not found`) —
   there is no container, therefore no log line and no `CrashLoopBackOff`. It does not fall back to
   skeleton mode ([ADR 0005](../adr/0005-the-operator-serves-one-project-in-one-region.md) D7).
-  Nothing is lost: the pod starts by itself once Flux applies the Secret. A Secret that *exists* but
-  carries a different data key, or JSON the operator cannot use, is the other failure — there the
+  Nothing is lost: the pod starts by itself once Flux applies the Secret. A Secret that exists but
+  lacks the data key `projectIdKey` names holds the pod in `CreateContainerConfigError` the same
+  way, before any container starts. A Secret that *exists* but carries a different key-file data
+  key, or JSON the operator cannot use, is the other failure — there the
   container does start and then crash-loops; see the failure table below.
 - **CRD ownership.** With `crds.install: true` (# default) the CRD is part of the release and is
   re-applied on every upgrade. Set it to `false` only when a separate cluster-admin pipeline applies
@@ -277,7 +295,8 @@ provisioned, which is why the alert is `critical` and on by default once
 `monitoring.prometheusRule.enabled` is set.
 
 Skeleton mode is entered **only** when no key path is configured at all. A key that is configured but
-unusable — Secret missing, wrong `secretKey`, unparseable JSON, no `projectId` — aborts startup
+unusable — Secret missing, wrong `secretKey`, unparseable JSON, no `projectId` and no configured
+project, a `projectId` that contradicts the configured project — aborts startup
 instead ([ADR 0005](../adr/0005-the-operator-serves-one-project-in-one-region.md) D7). The operator
 never degrades from "should provision" to "provisions nothing".
 
@@ -332,6 +351,12 @@ tag, so a published chart version **is** an operator version and pinning the cha
 (In the repository's own copy of the chart, `version` and `appVersion` are a stale `0.1.0` that the
 release pipeline overwrites from the tag, and `image.tag` is empty in `values.yaml`, which falls back
 to `appVersion` — that matters only when installing from a working tree.)
+
+A release that predates `stackit.serviceAccountKey.projectIdKey` takes its project from the key's
+`projectId`, and keeps doing so after the upgrade until the value is set. Add the project id to the
+key's Secret first, then set `projectIdKey` in the same or a later upgrade — the reverse order holds
+the new pod in `CreateContainerConfigError`. Why it matters before the next key rotation:
+[configuration.md](configuration.md#the-project-and-where-it-comes-from).
 
 ### A policy change reaches existing buckets by itself
 
@@ -414,6 +439,10 @@ new mechanism is the suspect:
 What those mechanisms do is [provider-outages.md](provider-outages.md),
 [usage-and-cost.md](usage-and-cost.md) and [credentials.md](credentials.md).
 
+A rollback to a chart version without `projectIdKey` drops the configured project: the older chart
+does not render `STACKIT_PROJECT_ID`, and the older operator requires a `projectId` in the key file.
+With a key that carries none, the rolled-back pod crash-loops with `has no projectId field`.
+
 ---
 
 ## Failure modes
@@ -429,7 +458,10 @@ message in its log rather than running half-configured. A pod that never reaches
 | `CrashLoopBackOff` | `invalid bucket naming configuration` | `bucketNaming.prefix` is not a lowercase DNS-1123 label ([ADR 0009](../adr/0009-the-physical-bucket-name-is-composed-and-then-frozen.md) D7). |
 | `CrashLoopBackOff` | `invalid bucket usage price` | `bucketUsage.pricing.perGBHour` is not a non-negative decimal. Quote it so YAML does not turn it into an exponent. |
 | Pod stuck in `ContainerCreating`, **no** container log | Event `FailedMount`: `MountVolume.SetUp failed for volume "stackit-sa-key": secret "…" not found` | The key Secret does not exist in the release namespace. The chart mounts it non-optionally, so no container ever starts. Create the Secret — the kubelet picks it up without a Deployment restart. |
-| `CrashLoopBackOff` | `unable to configure the StackIT client`, wrapping `read key file`, `key file … is empty`, `parse key file` or `key file … has no projectId field` | The Secret exists but is wrong: `stackit.serviceAccountKey.secretKey` does not match its data key (`read key file`), the data key resolved to an empty value (`is empty`), the JSON is unparseable (`parse key file`), or it is not a key-flow key (`has no projectId field`) — `LoadAccount` in [`stackit/client.go`](../../stackit/client.go). This is never skeleton mode ([ADR 0005](../adr/0005-the-operator-serves-one-project-in-one-region.md) D7). |
+| `CrashLoopBackOff` | `unable to configure the StackIT client`, wrapping `read key file`, `key file … is empty` or `parse key file` | The Secret exists but is wrong: `stackit.serviceAccountKey.secretKey` does not match its data key (`read key file`), the data key resolved to an empty value (`is empty`), or the JSON is unparseable (`parse key file`) — `LoadAccount` in [`stackit/client.go`](../../stackit/client.go). This is never skeleton mode ([ADR 0005](../adr/0005-the-operator-serves-one-project-in-one-region.md) D7). |
+| `CrashLoopBackOff` | `unable to configure the StackIT client`, wrapping `key file … has no projectId field and no project id is configured (--stackit-project-id / STACKIT_PROJECT_ID)` | The key carries no `projectId` — the shape of keys created since 2026-12-04 — and no project is configured. Add the project id to the key's Secret and set `stackit.serviceAccountKey.projectIdKey` ([configuration.md](configuration.md#the-project-and-where-it-comes-from)). |
+| `CrashLoopBackOff` | `unable to configure the StackIT client`, wrapping `key file … names project <X>, the operator is bound to <Y>` | The key's own `projectId` contradicts the configured project id (`STACKIT_PROJECT_ID`, from the data key `projectIdKey` names). One of the two is wrong; the operator adopts neither ([ADR 0019](../adr/0019-the-project-is-configured-and-the-keys-projectid-is-only-a-cross-check.md) D3). |
+| Pod stuck in `CreateContainerConfigError`, **no** container log | The pod's events name the missing key of the key Secret | `stackit.serviceAccountKey.projectIdKey` is set and the Secret has no data key of that name. Add it to the Secret, or correct the value. |
 | `CrashLoopBackOff` | `operator namespace unknown; set POD_NAMESPACE (or --operator-namespace) when a StackIT key is configured` | The `POD_NAMESPACE` downward-API env var is missing — only possible when the Deployment was not rendered by this chart ([ADR 0004](../adr/0004-the-operator-bootstraps-its-own-s3-admin-credential.md) D4). |
 | `helm install` fails | `no matches for kind "ServiceMonitor"` / `"PrometheusRule"` | `monitoring.*.enabled` without the `monitoring.coreos.com` CRDs in the cluster. Install prometheus-operator, or leave both `false`. |
 | `helm upgrade` fails, Flux rolls back | `… exists and cannot be imported into the current release` | Trap 1 above. |

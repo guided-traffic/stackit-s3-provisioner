@@ -73,14 +73,22 @@ deliberate silence rather than an outcome and must not be counted as one.
 2. **Compare the hash.** `(*Client).keyHash()` is the hash of the bytes the live credential was
    built from. Equal means no-op, and — this is the point of hashing rather than stamping mtime — a
    file changed back to the content already loaded is a no-op too.
-3. **Parse.** `parseAccount` rejects an empty file, JSON that does not parse, and a document with no
-   `projectId`. The empty case is load-bearing rather than belt-and-braces: `WithServiceAccountKey("")`
+3. **Parse.** `parseAccount` rejects an empty file and JSON that does not parse. It is called with
+   the expectation the start used, `r.client.Account().configuredProject()`: the configured project
+   when `Account.ProjectConfigured` is set, otherwise `""`. With a configured project, a candidate
+   without a `projectId` belongs to it and goes on through the proof, and one naming another project
+   is refused here. Without one, a candidate must name its project itself; one that does not is
+   refused here, with an error naming `STACKIT_PROJECT_ID`, because the next start would refuse it
+   too ([ADR 0019](../adr/0019-the-project-is-configured-and-the-keys-projectid-is-only-a-cross-check.md)
+   D2–D4). The empty case is load-bearing rather than belt-and-braces: `WithServiceAccountKey("")`
    does **not** fail cleanly in the SDK, it falls through to `auth.DefaultAuth`, which searches
    `STACKIT_SERVICE_ACCOUNT_KEY`, `STACKIT_PRIVATE_KEY` and `$HOME/.stackit/credentials.json`. The
    outcome would then depend on ambient state rather than on the candidate.
-4. **Compare the project.** `(*Client).reload` refuses a candidate whose `projectId` differs from
-   the one the process started with. One string comparison, no state, no configuration — and a
-   guardrail for one process lifetime only, never a boundary
+4. **Compare the project.** `(*Client).reload` refuses an `Account` whose project differs from
+   the one the process is bound to. With a configured project step 3 has already refused such a
+   candidate; without one, this is where a candidate naming a foreign project is refused. The
+   reference point is the project resolved at start: with `--stackit-project-id` / `STACKIT_PROJECT_ID` set it survives a restart, taken from
+   the key alone it lasts one process lifetime, and in neither case is it a boundary
    ([ADR 0016](../adr/0016-the-service-account-key-is-reloaded-only-after-it-is-proven.md) D4).
 5. **Build the candidate client.** `(*Client).newKeyFlowAPIClient` passes
    `config.WithServiceAccountKey(string(content))` and deliberately **not**
@@ -167,7 +175,7 @@ by `(*Client).reload` wrapping local refusals and `ProviderRefused(err)` results
 
 | Class | Cases | Schedule |
 |---|---|---|
-| Definitive | empty or unparsable file, no `projectId`, foreign `projectId`, SDK rejects the key material, structured `400`/`401`/`403` on the probe | `waitIntervals` doubles from 1, capped by `maxWaitIntervals()` = `10m` / interval, reset when the content hash changes |
+| Definitive | empty or unparsable file, no `projectId` while no project is configured, foreign `projectId`, SDK rejects the key material, structured `400`/`401`/`403` on the probe | `waitIntervals` doubles from 1, capped by `maxWaitIntervals()` = `10m` / interval, reset when the content hash changes |
 | Not definitive | `5xx`, a gateway or WAF page, a transport error, an unreadable file | every poll |
 
 The backoff counts **polls**, not wall-clock time, so it needs no clock and the test is

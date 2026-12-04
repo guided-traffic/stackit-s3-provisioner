@@ -18,6 +18,7 @@ rather than explained twice.
 - [Durations carry a unit, always](#durations-carry-a-unit-always)
 - [Exactly one setting is hot-reloaded](#exactly-one-setting-is-hot-reloaded)
 - [The service-account key reload interval](#the-service-account-key-reload-interval)
+- [The project, and where it comes from](#the-project-and-where-it-comes-from)
 - [The region, and the trap under it](#the-region-and-the-trap-under-it)
 - [The drift resync interval](#the-drift-resync-interval)
 - [Leader election](#leader-election)
@@ -35,7 +36,7 @@ Three surfaces exist, and they are not alternatives — they are layers:
 | --- | --- | --- |
 | Helm value | a key in `values.yaml` | you |
 | Command-line flag | an entry under `args:` in the Deployment | the chart, from the value |
-| Environment variable | the fallback a flag reads when it is absent, and for two settings the *only* surface | the chart, for the two settings that have no flag: `POD_NAMESPACE` (downward API) and `CLONE_JOB_RESOURCES` (from `clone.resources`), and for `LOGLEVEL` (from `logging.level`), whose flag exists but is deliberately not rendered; otherwise nobody |
+| Environment variable | the fallback a flag reads when it is absent, and for two settings the *only* surface | the chart, for the two settings that have no flag: `POD_NAMESPACE` (downward API) and `CLONE_JOB_RESOURCES` (from `clone.resources`), and for `LOGLEVEL` (from `logging.level`) and `STACKIT_PROJECT_ID` (from the Secret key named by `stackit.serviceAccountKey.projectIdKey`), whose flags exist but are deliberately not rendered; otherwise nobody |
 
 The chart renders the flags in
 [`templates/deployment.yaml`](../../deploy/helm/stackit-s3-provisioner/templates/deployment.yaml), and
@@ -66,6 +67,11 @@ crash-loops. Both are rendered in
 available and chooses the variable: `--zap-log-level` exists, `LOGLEVEL` is its fallback, and the
 chart renders only the variable so that `kubectl set env` can change the level without editing the
 container args — a rendered flag would beat it. It is explained under [the log level](#the-log-level).
+
+`STACKIT_PROJECT_ID` is the fourth, and the chart chooses the variable for a different reason: its
+value lives in the service-account key's Secret, and only an environment variable can read a Secret
+key (`secretKeyRef`). `--stackit-project-id` is never rendered. It is explained under
+[the project](#the-project-and-where-it-comes-from).
 
 A handful of flags are rendered only when their value is non-empty or true — `--bucket-name-prefix`,
 `--bucket-name-include-namespace`, `--ownership-name`, `--enable-wipe-on-delete`, `--leader-elect`,
@@ -110,6 +116,10 @@ stackit:
     secretName: stackit-sa-key       # example
     # Must match the data key inside that Secret.
     secretKey: sa-key.json           # default
+    # The data key in the same Secret that holds the project id. Empty takes the
+    # project from the key file's projectId, which new keys no longer carry -
+    # set it on every new installation. See "The project" below.
+    projectIdKey: project-id         # example; "" is the default
 
 # Keep this on. It guarantees that two operator VERSIONS never reconcile at
 # once during a rolling update; it is not high availability. Enabling it also
@@ -200,6 +210,7 @@ template and Kubernetes rolls the Deployment. The cases where it does *not* are 
 | `resources`, `clone.resources`, `podAnnotations`, `podLabels`, `nodeSelector`, `tolerations`, `affinity`, `image.*`, `replicaCount` | Yes | Applies after the rollout completes |
 | `leaderElection.enabled` | Yes, and the ClusterRole rule changes with it | See [Leader election](#leader-election) |
 | **The contents of the service-account key Secret** | **No** — the Deployment is unchanged | Picked up by the running process within the window below, after the new key has been proven |
+| **The project id in that Secret** (the data key named by `projectIdKey`) | **No** — and nothing re-reads it | Read once at startup as `STACKIT_PROJECT_ID`; takes effect on the next restart only |
 | `monitoring.*`, `bucketRoles.create`, `crds.install` | No — they render other objects | Applies immediately; nothing in the operator process depends on them |
 
 ---
@@ -229,9 +240,10 @@ front of the window and the resync dominates the back.
 ### A new key is proven before it is used
 
 The operator compares a hash of the file's content, so a rewrite that changes nothing costs no API
-call. When the content *has* changed, the candidate must parse, carry a `projectId`, name the **same
-project** the process started with, be accepted as key material, and mint a token in one live call —
-and only then does it replace the running credential. A candidate that fails any of those is
+call. When the content *has* changed, the candidate must parse, pass the same project rule the
+start applied — name **no other project** than the one the process is bound to, and, when no project
+is configured, name one at all — be accepted as key material, and mint a token in one live call — and only then does it replace the
+running credential. A candidate that fails any of those is
 discarded and the running key is kept.
 
 That is the whole point of the feature being safe to switch on: a truncated write, an empty file or
@@ -241,9 +253,11 @@ key — so the two things to watch are the operator log and
 `stackit_s3_provisioner_sa_key_reload_failing`, with `StackitS3SaKeyReloadFailing` as the alert
 ([monitoring.md](monitoring.md)).
 
-The project check holds for one process lifetime only. A restarted pod has no memory of the previous
-project and adopts whatever the file names; what bounds the damage there is
-[ADR 0015](../adr/0015-a-provisioned-bucket-is-never-re-created-implicitly.md), not this check.
+How long the project check holds depends on where the project comes from. With `projectIdKey` set,
+a restarted pod is bound to the same configured project and refuses a key naming another one at
+startup too. Without it, the check holds for one process lifetime only: a restarted pod has no
+memory of the previous project and adopts whatever the file names, and what bounds the damage there
+is [ADR 0015](../adr/0015-a-provisioned-bucket-is-never-re-created-implicitly.md), not this check.
 
 ### Switching it off
 
@@ -257,11 +271,55 @@ NS=stackit-s3-provisioner-system      # example; the release namespace
 kubectl -n $NS rollout restart deploy/stackit-s3-provisioner
 kubectl -n $NS logs deploy/stackit-s3-provisioner \
   | grep 'StackIT client configured'
-# expected: the project id from the NEW key, and the configured region
+# expected: the configured project id (without projectIdKey: the one from the NEW key),
+#           and the configured region
 ```
 
 The step-by-step rotation procedure, with and without the reload, is
 [credentials.md](credentials.md#rotating-the-stackit-service-account-key).
+
+## The project, and where it comes from
+
+A deployment provisions in exactly one STACKIT project. Where that project id comes from is decided
+in [ADR 0019](../adr/0019-the-project-is-configured-and-the-keys-projectid-is-only-a-cross-check.md):
+
+| `projectIdKey` | Key file carries `projectId` | Result |
+| --- | --- | --- |
+| set | no | the configured project |
+| set | yes, the same | the configured project |
+| set | yes, another one | refused — startup fails, a reload is rejected |
+| empty | yes | the key's `projectId` |
+| empty | no | refused — startup fails, a reload is rejected |
+
+`stackit.serviceAccountKey.projectIdKey` names a data key in the same Secret as the service-account
+key; the chart passes its value as `STACKIT_PROJECT_ID`, rendered only when `secretName` is set as
+well. The project id is kept next to the key on purpose: whatever creates the key knows its project,
+and a key and its project are then replaced together. How to put both into the Secret is
+[credentials.md](credentials.md#rotating-the-stackit-service-account-key).
+
+**Set it on every new installation.** The key file's `projectId` was never a documented field, and
+keys created through the STACKIT Terraform provider since 2026-12-04 no longer carry it (observed on
+two clusters of one installation, not announced by STACKIT; whether keys created through the portal
+or the CLI ever carried it was not checked). An existing deployment that relies on the field keeps
+working until its first rotation to a key without it. The running process then refuses that key
+definitively — the log names `STACKIT_PROJECT_ID` — raises `StackitS3SaKeyReloadFailing`, and keeps
+working on the old key until that key expires or the pod restarts. The **next restart** — a node
+drain, an eviction, an upgrade that still leaves `projectIdKey` empty — crash-loops with `has no
+projectId field and no project id is configured`. Set `projectIdKey` before, or together with, that
+rotation.
+
+Three things follow from how it is wired:
+
+- It is read **once, at startup**. A changed project id in the Secret takes effect on the next
+  restart only; the key file is still the only input the operator re-reads at runtime.
+- With `projectIdKey` set and the Secret missing that data key, the pod does not start
+  (`CreateContainerConfigError`). Put the key into the Secret **before** you set the value.
+- It does not catch every wrong key. A key of another project that carries its own `projectId` is
+  refused; a key of another project *without* one is not detectable this way, and the provider then
+  answers every call into the configured project with `403`. That residual is
+  [tenancy-and-isolation.md](../security/tenancy-and-isolation.md).
+
+---
 
 ## The region, and the trap under it
 
@@ -525,7 +583,7 @@ the [README reference](../../README.md) and nowhere else.
 
 | Values block | What it controls | Explained in |
 | --- | --- | --- |
-| `stackit.serviceAccountKey` | The project binding and the account setup behind it | [prerequisites.md](prerequisites.md); the rotation itself is [credentials.md](credentials.md#rotating-the-stackit-service-account-key), the reload interval is [above](#the-service-account-key-reload-interval) |
+| `stackit.serviceAccountKey` | The project binding and the account setup behind it | [prerequisites.md](prerequisites.md); the rotation itself is [credentials.md](credentials.md#rotating-the-stackit-service-account-key), the reload interval and `projectIdKey` are [above](#the-service-account-key-reload-interval) |
 | `crds`, `image`, `replicaCount`, `resources`, scheduling keys | Install, upgrade, uninstall | [deployment.md](deployment.md) |
 | `bucketRoles` | Who may create a `Bucket`, and what that delegates | [deployment.md](deployment.md), [rbac-and-privilege.md](../security/rbac-and-privilege.md) |
 | `bucketNaming`, `ownership` | The physical bucket name and the ownership identity a restore must reproduce | [bucket-naming.md](bucket-naming.md) |
@@ -553,7 +611,10 @@ the pod crash-loops with the reason in its log rather than running half-configur
 | `status.lastVerifiedTime` stops advancing on every `Bucket` while the resources exist | `driftResyncInterval: "0"`, skeleton mode, or an open provider circuit. An unchanged pass logs nothing at the default level, so the absence of log lines alone means nothing ([ADR 0017](../adr/0017-a-reconcile-that-changes-nothing-is-silent.md)). | Check the startup log line for the interval; check `stackit_s3_provisioner_skeleton_mode` and `stackit_s3_provisioner_provider_circuit_open` ([monitoring.md](monitoring.md)). |
 | A rotated service-account key still has not taken effect | Either the reload is switched off (`reloadInterval: "0"`), or the window has not elapsed: the kubelet needs up to about 90 seconds to refresh the Secret volume, then one `reloadInterval`, then one `driftResyncInterval` for the fleet. | Wait out the window. If the reload is off, `kubectl rollout restart` the Deployment and confirm the project id in the `StackIT client configured` log line. |
 | `stackit_s3_provisioner_sa_key_reload_failing` is `1`, the fleet is healthy | The operator is **refusing** the key on disk and carrying on with the one it holds: the file does not parse, it names a different StackIT project, or the provider will not mint a token with it ([ADR 0016](../adr/0016-the-service-account-key-is-reloaded-only-after-it-is-proven.md) D3). | Read the operator log for the rejection reason — it is logged once per distinct file content — and fix the Secret. Nothing breaks until the old key expires, which is what `StackitS3SaKeyExpiring` watches. |
-| The operator log says a candidate key `names project … , the operator is bound to …` | The mounted Secret was replaced with a key for a different project. The running process refuses it. | Mount the right key. Note that this guard is gone after a restart: the new process adopts whatever the file names, and the protection is then [ADR 0015](../adr/0015-a-provisioned-bucket-is-never-re-created-implicitly.md) reporting every bucket as missing. |
+| The operator log rejects a candidate key because it `names project …, the operator is bound to …` | The mounted Secret was replaced with a key for a different project. The running process refuses it. | Mount the right key. With `projectIdKey` set, a restart refuses the same key again and the pod crash-loops. Without it, this guard is gone after a restart: the new process adopts whatever the file names, and the protection is then [ADR 0015](../adr/0015-a-provisioned-bucket-is-never-re-created-implicitly.md) reporting every bucket as missing. |
+| `CrashLoopBackOff`; log `unable to configure the StackIT client`, wrapping `key file … names project …, the operator is bound to …` | The configured project id and the key file's `projectId` disagree. | Fix whichever is wrong: the key, or the project id in the Secret. |
+| `CrashLoopBackOff`; log wraps `key file … has no projectId field and no project id is configured (--stackit-project-id / STACKIT_PROJECT_ID)` | The key carries no `projectId` — the shape of keys created since 2026-12-04 — and `projectIdKey` is empty. | Add the project id to the key's Secret and set `projectIdKey` ([above](#the-project-and-where-it-comes-from)). |
+| Pod stuck in `CreateContainerConfigError`; its events name the missing Secret key | `projectIdKey` is set and the key's Secret has no data key of that name. | Add the key to the Secret, or fix `projectIdKey`. |
 | Provider answers `rate limit on IP level exceeded` during normal operation | Steady drift-resync traffic scaled past the provider's per-IP limit. Resync requeues are not paced by the workqueue rate limiter. | Raise `driftResyncInterval`. Background and the 2026-09-02 incident: [provider-outages.md](provider-outages.md). |
 | Two operator pods **from two different releases** in one namespace, only one ever reconciles (for one release, this is the intended `replicaCount: 2` behaviour and not a fault) | The leader-election lease identity is a constant, not release-scoped, so both releases contend for one lease. | Install each release into its own namespace. |
 | `leases.coordination.k8s.io is forbidden` in the operator log | `--leader-elect` is on the command line while the `leases` RBAC rule is absent. **The chart cannot produce this**: both are gated on `leaderElection.enabled`, so it means the Deployment was patched out of band or the binary runs outside this chart. | Put the setting back under the Helm value, or add the `coordination.k8s.io/leases` rule to whatever role the process runs with. |

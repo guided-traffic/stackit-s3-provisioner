@@ -37,8 +37,14 @@ type rule struct {
 }
 
 type envVar struct {
-	Name  string `json:"name"`
-	Value string `json:"value"`
+	Name      string `json:"name"`
+	Value     string `json:"value"`
+	ValueFrom *struct {
+		SecretKeyRef *struct {
+			Name string `json:"name"`
+			Key  string `json:"key"`
+		} `json:"secretKeyRef"`
+	} `json:"valueFrom"`
 }
 
 type container struct {
@@ -245,6 +251,35 @@ func TestServiceAccountKeyArgsRenderTogether(t *testing.T) {
 // `kubectl set env LOGLEVEL=debug` a silent no-op. Without either the binary
 // falls back to its own development default, debug, which is exactly what
 // this key exists to override.
+// TestProjectIDComesFromTheKeySecret pins that projectIdKey reaches the
+// operator as STACKIT_PROJECT_ID out of the same Secret as the key, and that
+// nothing renders without it or without a key.
+func TestProjectIDComesFromTheKeySecret(t *testing.T) {
+	withProject := manager(t, render(t,
+		"stackit.serviceAccountKey.secretName=my-key",
+		"stackit.serviceAccountKey.projectIdKey=project-id"))
+	var ref *envVar
+	for i := range withProject.Env {
+		if withProject.Env[i].Name == "STACKIT_PROJECT_ID" {
+			ref = &withProject.Env[i]
+		}
+	}
+	require.NotNil(t, ref, "STACKIT_PROJECT_ID must render when projectIdKey is set")
+	require.NotNil(t, ref.ValueFrom)
+	require.NotNil(t, ref.ValueFrom.SecretKeyRef)
+	assert.Equal(t, "my-key", ref.ValueFrom.SecretKeyRef.Name)
+	assert.Equal(t, "project-id", ref.ValueFrom.SecretKeyRef.Key)
+
+	for _, sets := range [][]string{
+		{"stackit.serviceAccountKey.secretName=my-key"},
+		{"stackit.serviceAccountKey.projectIdKey=project-id"},
+	} {
+		for _, e := range manager(t, render(t, sets...)).Env {
+			assert.NotEqual(t, "STACKIT_PROJECT_ID", e.Name, "rendered with %v", sets)
+		}
+	}
+}
+
 func TestLogLevelRendersAsEnvOnly(t *testing.T) {
 	byDefault := manager(t, render(t))
 	assert.Equal(t, "info", envValue(byDefault.Env, "LOGLEVEL"),

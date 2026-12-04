@@ -107,7 +107,7 @@ file is needed. The fields the operator and the SDK read:
 
 | Field | Read by | Purpose |
 |---|---|---|
-| `projectId` | [`stackit.LoadAccount`](../../stackit/client.go) | The project this deployment serves; there is no project flag ([ADR 0005](../adr/0005-the-operator-serves-one-project-in-one-region.md) D1) |
+| `projectId` | [`stackit.LoadAccount`](../../stackit/client.go) / `parseAccount` | Optional, and in no SDK model: the API returned it as an undocumented extra, and keys created since 2026-12-04 (observed) lack it. Without `--stackit-project-id` / `STACKIT_PROJECT_ID` it is the project this deployment serves; with one it is only cross-checked, and a key naming another project is refused. Neither present is a startup error ([ADR 0019](../adr/0019-the-project-is-configured-and-the-keys-projectid-is-only-a-cross-check.md)) |
 | `credentials.iss` | `LoadAccount`, and separately the SDK | `Account.Issuer`, used in the client-construction failure message in [`stackit.NewClient`](../../stackit/client.go) and logged as `issuer` on every successful key reload ([`internal/controller/sakey_reload.go`](../../internal/controller/sakey_reload.go)); the startup line in [`cmd/main.go`](../../cmd/main.go) prints project and region. The SDK parses the same field into its own key struct, where it backs `KeyFlow.GetServiceAccountEmail` |
 | `credentials.privateKey` | SDK (`core/auth`) | The RSA key the self-signed JWT is signed with |
 | `credentials.kid` / `sub` / `aud` | SDK | JWT header and claims |
@@ -178,7 +178,10 @@ Two further consequences worth carrying:
 In the cluster the key is a mounted Secret. The chart mounts
 `stackit.serviceAccountKey.secretName` at `/etc/stackit` and passes
 `--stackit-sa-key-path=/etc/stackit/<secretKey>`, with `secretKey: sa-key.json` &nbsp;`# default`
-— see [deployment.md](../operations/deployment.md).
+— see [deployment.md](../operations/deployment.md). When `stackit.serviceAccountKey.projectIdKey` is
+set as well, the project id is read out of the same Secret into `STACKIT_PROJECT_ID` through a
+`secretKeyRef`; `--stackit-project-id` is never rendered
+([`templates/deployment.yaml`](../../deploy/helm/stackit-s3-provisioner/templates/deployment.yaml)).
 
 ## The control-plane operations
 

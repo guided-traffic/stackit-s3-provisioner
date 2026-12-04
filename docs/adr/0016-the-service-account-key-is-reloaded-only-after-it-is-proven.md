@@ -3,7 +3,10 @@
 ## Status
 
 Accepted. Date: 2026-09-19. Amends [ADR 0005](0005-the-operator-serves-one-project-in-one-region.md) D8
-and [ADR 0013](0013-a-provider-outage-is-held-fleet-wide.md) D4.
+and [ADR 0013](0013-a-provider-outage-is-held-fleet-wide.md) D4. Amended on 2026-12-04 by
+[ADR 0019](0019-the-project-is-configured-and-the-keys-projectid-is-only-a-cross-check.md): a candidate no longer has to carry a `projectId` (D3), and
+a configured project makes the D4 check survive a restart; the superseded wording is struck through
+in place.
 
 Implemented: the operator polls its service-account key file on
 `--stackit-sa-key-reload-interval` / `STACKIT_SERVICE_ACCOUNT_KEY_RELOAD_INTERVAL` (`30s` `# default`, `0` disables), compares a
@@ -90,7 +93,8 @@ a file changed back to the content already loaded is a no-op rather than a reloa
 **D3 — Nothing is swapped before the candidate is proven, and the proof ends with one authenticated
 call.** In order, all of it before anything is replaced: the file is read **once** and those bytes are
 what gets hashed and what the SDK receives, so nothing is re-read between the check and the use; the
-JSON must parse and carry a `projectId`; the `projectId` must match D4; the SDK must accept the key
+JSON must parse ~~and carry a `projectId`~~; ~~the `projectId` must match D4~~ a `projectId`, when the
+candidate carries one, must match D4 ([ADR 0019](0019-the-project-is-configured-and-the-keys-projectid-is-only-a-cross-check.md) D4); the SDK must accept the key
 material, which parses the RSA PEM eagerly and therefore rejects a truncated or malformed key for
 free; and finally one cheap authenticated read is made **with the candidate client**.
 
@@ -100,7 +104,8 @@ most likely to mount. A candidate that fails any step is a no-op: the running ke
 it is.
 
 **D4 — The `projectId` check is a guardrail for one process lifetime, not a boundary, and this record
-says so rather than implying otherwise.** A candidate whose `projectId` differs from the one the
+says so rather than implying otherwise.** Since [ADR 0019](0019-the-project-is-configured-and-the-keys-projectid-is-only-a-cross-check.md), this holds only for
+a deployment that configures no project; a configured project is the reference point at every start. A candidate whose `projectId` differs from the one the
 running process started with is rejected, because re-binding a live operator to a different project
 orphans every bucket ownership tag and every credentials group it manages, and does it silently.
 
@@ -110,8 +115,9 @@ is exactly the path somebody takes after a botched Secret update. The check is k
 string comparison with no state and no configuration, not because it protects anything. What protects
 the data is [ADR 0015](0015-a-provisioned-bucket-is-never-re-created-implicitly.md), which never asks
 which project the operator is pointed at, only whether the bucket it provisioned is still there — a
-question that needs no remembered identity and therefore survives every restart. Persisting the
-project id, in the admin Secret or as a Helm value, was rejected: see the alternatives.
+question that needs no remembered identity and therefore survives every restart. ~~Persisting the
+project id, in the admin Secret or as a Helm value, was rejected: see the alternatives.~~ Reversed by
+[ADR 0019](0019-the-project-is-configured-and-the-keys-projectid-is-only-a-cross-check.md) once keys stopped carrying the field.
 
 **D5 — The swap is atomic, and no call in flight ever observes a half-swapped client.** The
 authenticated state — the API client, the account it was built from and the HTTP client underneath —
@@ -270,8 +276,11 @@ which works sometimes.
 to five minutes of delay in the one scenario the whole feature exists to heal, and it needs a third
 reload outcome — "held" — that says nothing about the key.
 
-**Persist the project binding, so the `projectId` check survives a restart.** Offered as a data key
-in the operator's admin Secret and as an explicit Helm value, and rejected in D4 on the same ground
+**Persist the project binding, so the `projectId` check survives a restart.** ~~Offered as a data key
+in the operator's admin Secret and as an explicit Helm value, and rejected in D4~~ Adopted on
+2026-12-04 as a key in the service-account key's Secret by [ADR 0019](0019-the-project-is-configured-and-the-keys-projectid-is-only-a-cross-check.md), whose
+context removed the ground given here. Originally offered as a data key in the operator's admin
+Secret and as an explicit Helm value, and rejected in D4 on the same ground
 in both shapes: no admin is going to copy the `projectId` out of the key file into a second field so
 that the operator can check it against the first, and both were only accident guards. The
 restart-proof protection is [ADR 0015](0015-a-provisioned-bucket-is-never-re-created-implicitly.md),

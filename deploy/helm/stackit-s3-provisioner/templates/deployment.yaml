@@ -82,6 +82,13 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
+            {{- if and .Values.stackit.serviceAccountKey.secretName .Values.stackit.serviceAccountKey.projectIdKey }}
+            - name: STACKIT_PROJECT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.stackit.serviceAccountKey.secretName }}
+                  key: {{ .Values.stackit.serviceAccountKey.projectIdKey }}
+            {{- end }}
             # Deliberately an environment variable and not the --zap-log-level
             # flag, so `kubectl set env` can change it without touching the args.
             # A rendered flag would win over it (see configuration.md).

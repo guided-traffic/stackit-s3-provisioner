@@ -47,8 +47,8 @@ generated DeepCopy code.
 | [api/v1/bucket_usage_test.go](../../api/v1/bucket_usage_test.go) | The three-state `spec.usage` accessors (`Enabled`, `IncludeVersions`, `Interval`) against a cluster default |
 | [api/v1/deepcopy_test.go](../../api/v1/deepcopy_test.go) | The generated DeepCopy over a fully populated object, so an added field without `make generate-all` is caught |
 | [cmd/main_test.go](../../cmd/main_test.go) | The environment-variable fallbacks for the flags, including that `"0"` survives `envDurationOrDefault` rather than reading as unset — for the key reload it is the documented off switch; that `LOGLEVEL` becomes the level through the flag's own parser, is ignored when `--zap-log-level` is given explicitly, and fails with the parser's wording when invalid; and that `setupSAKeyReload` adds nothing to the manager in skeleton mode or at an interval of `0` (it is handed a **nil** manager, which is the cheapest possible proof that neither case reaches one) |
-| [stackit/client_test.go](../../stackit/client_test.go) | Service-account key parsing, and that the two key files name two different projects |
-| [stackit/newclient_test.go](../../stackit/newclient_test.go) | Client construction against a throwaway generated RSA key — parsing and JWT-signer setup only, never a call |
+| [stackit/client_test.go](../../stackit/client_test.go) | Service-account key parsing, and that the two key files name two different projects; `TestLoadAccountProjectBinding` pins where the project comes from — the key's own `projectId` when none is configured, the configured one when the key carries none or the same, and a refusal naming both projects when they differ or naming `STACKIT_PROJECT_ID` when neither exists |
+| [stackit/newclient_test.go](../../stackit/newclient_test.go) | Client construction against a throwaway generated RSA key — parsing and JWT-signer setup only, never a call — including a key without `projectId` under a configured project, which the client must keep and mark as `ProjectConfigured` |
 | [stackit/errors_test.go](../../stackit/errors_test.go) | `ProviderRefused` and `isServiceNotEnabled`, against error bodies captured verbatim from the live API on 2026-08-25, plus the proof that `oapierror.Model` is not a usable discriminator |
 | [stackit/retry_test.go](../../stackit/retry_test.go) | The GET/HEAD-only retry transport: recovery, giving up, not retrying definite answers, leaving writes alone, honouring context |
 | [stackit/s3_test.go](../../stackit/s3_test.go) | `BuildIsolationPolicy` — statement shape, the admin exemption, reader sanitising, deterministic ordering, and byte-identity without readers — plus `PoliciesEquivalent` |
@@ -90,7 +90,7 @@ beyond localhost.
 | [reconciler_usage_test.go](../../internal/controller/reconciler_usage_test.go) | Measurement: the two switches, the interval floor, the object cap, versions, the failure path, and every skip condition |
 | [stackit/client_fake_test.go](../../stackit/client_fake_test.go) | The control-plane wrapper against the fake: service enablement, bucket lifecycle, groups and keys, and `TestBucketExistsOnlyTrustsAStructuredAnswer` — the table-driven proof that `BucketExists` says "no" only for the API's own structured JSON `404` |
 | [stackit/s3_fake_test.go](../../stackit/s3_fake_test.go) | The data-plane wrapper: policy and tag round-trips, emptiness, `WipeBucket` |
-| [stackit/keyreload_test.go](../../stackit/keyreload_test.go) | The whole service-account key reload contract: the unchanged-hash short-circuit costing no call, a proven candidate becoming live, all eleven ways a candidate can be wrong — empty file, unparsable JSON, no `projectId`, a foreign `projectId`, unusable RSA material, a structured `400` from the token endpoint, a `5xx` from it, a gateway page in front of it, a `403` on the probe itself, an unreachable API, a deleted file — leaving the running key's hash and the project it names exactly as they were, which of those are classified definitive, the two retry schedules and the reset when the file content changes, the `Repeated` flag behind logging a rejection once rather than once per poll, and the poll loop itself starting, applying and stopping on context cancel. See [the offline seam](#the-offline-seam-the-key-reload-suite-uses) below |
+| [stackit/keyreload_test.go](../../stackit/keyreload_test.go) | The whole service-account key reload contract: the unchanged-hash short-circuit costing no call, a proven candidate becoming live, the project rule applied as at start — a candidate without `projectId` becoming live under a configured project (`TestReloadAcceptsAKeyWithoutProjectID`) and refused definitively, naming `STACKIT_PROJECT_ID`, without one (`TestReloadRejectsAKeyWithoutProjectIDWhenNoneIsConfigured`), and a foreign `projectId` refused under a configured project (`TestReloadForeignProjectIsRefusedWhenConfigured`) — all eleven ways a candidate can be wrong — empty file, unparsable JSON, a document with neither a `projectId` nor key material, a foreign `projectId`, unusable RSA material, a structured `400` from the token endpoint, a `5xx` from it, a gateway page in front of it, a `403` on the probe itself, an unreachable API, a deleted file — leaving the running key's hash and the project it names exactly as they were, which of those are classified definitive, the two retry schedules and the reset when the file content changes, the `Repeated` flag behind logging a rejection once rather than once per poll, and the poll loop itself starting, applying and stopping on context cancel. See [the offline seam](#the-offline-seam-the-key-reload-suite-uses) below |
 
 </details>
 
@@ -236,6 +236,11 @@ the operator as `30s` rather than being dropped, and that skeleton mode renders
 whole branch, including the interval a rotation depends on, would ship
 untested.
 
+`TestProjectIDComesFromTheKeySecret` pins the project half of the same branch:
+with `stackit.serviceAccountKey.secretName` and `projectIdKey` both set,
+`STACKIT_PROJECT_ID` renders as a `secretKeyRef` into the key's own Secret, and
+with either one alone it does not render at all.
+
 It is the only suite whose *test code* shells out to
 a binary it expects to already be on `PATH` — `exec.Command("helm", …)` in
 [render_test.go](../../test/helm/render_test.go). The envtest binaries of layer 3
@@ -371,7 +376,11 @@ Defaults are `account-1.json` and `account-2.json` at the repository root. They
 are real RSA private keys, they are untracked, and a single `.gitignore` entry is
 all that keeps them out of a commit. Each names one dedicated e2e project; the
 project ids are in the key files and are not repeated here, because nobody
-without the files can use them. Both clients are built with `stackit.RegionEU01`
+without the files can use them. That makes the key's own `projectId` load-bearing
+here: every real-API suite and `hack/e2ecleanup` call `LoadAccount` with no
+configured project, so a key file re-issued without the field — the shape keys
+have had since 2026-12-04 (observed) — fails to load. All three files present
+on 2026-12-04 still carry it. Both clients are built with `stackit.RegionEU01`
 — every real-API suite is single-region, matching
 [ADR 0005 D2](../adr/0005-the-operator-serves-one-project-in-one-region.md).
 
@@ -584,6 +593,7 @@ Not exhaustive — the rules where the choice of layer is itself the point.
 | [ADR 0016 D10](../adr/0016-the-service-account-key-is-reloaded-only-after-it-is-proven.md) — the expiry gauge is absent, not zero, when the key carries no `validUntil` | Offline: `TestSAKeyValidUntilGaugeIsAbsentWithoutAnExpiry`, which is also the only place the *present* case is reached at all — verified on 2026-09-19, neither `account-1.json` nor `account-2.json` carries a `validUntil`, so every other run is on the absent path whether it means to be or not |
 | [ADR 0016 D12](../adr/0016-the-service-account-key-is-reloaded-only-after-it-is-proven.md) — skeleton mode does not poll and exports none of the series | Offline: `TestSetupSAKeyReloadStaysOff` for the wiring, and `TestServiceAccountKeyArgsRenderTogether` (layer 8) for the chart half, which asserts skeleton mode renders neither argument |
 | [ADR 0016 D13](../adr/0016-the-service-account-key-is-reloaded-only-after-it-is-proven.md) — the reload runs on every replica, not only the leader | envtest: `TestSAKeyReloaderRunsOnAStandbyReplica`, with the Lease held by another identity. `TestKeyReloaderNeedsNoLeaderElection` only pins the method's return value; nothing short of a real manager proves the manager honours it |
+| [ADR 0019 D1–D4](../adr/0019-the-project-is-configured-and-the-keys-projectid-is-only-a-cross-check.md) — the configured project wins, the key's `projectId` is a fallback and a cross-check, and a reload candidate is held to the rule the process started under | Offline: `TestLoadAccountProjectBinding` for startup; `TestReloadAcceptsAKeyWithoutProjectID`, `TestReloadRejectsAKeyWithoutProjectIDWhenNoneIsConfigured`, `TestReloadForeignProjectIsRefusedWhenConfigured` and the `foreign project` row of `TestReloadRejectsWithoutDisplacingTheRunningKey` for the reload; `TestProjectIDComesFromTheKeySecret` (layer 8) for the chart. Nothing real-API or on a cluster covers it |
 
 ## What CI runs
 

@@ -24,7 +24,7 @@ does at runtime, see [configuration.md](configuration.md). The complete list of 
 | 1 | A StackIT **project** | one per cluster | Object storage is project-bound; the project boundary *is* the tenant boundary ([ADR 0005 D1](../adr/0005-the-operator-serves-one-project-in-one-region.md)) |
 | 2 | A **service account** in that project | one per project | The operator authenticates as it for every control-plane call |
 | 3 | A role on that service account, **scoped to the project** | one per service account | An organisation-scoped role silently dissolves the tenant boundary ([ADR 0005 D5](../adr/0005-the-operator-serves-one-project-in-one-region.md)) |
-| 4 | An exported **service-account key** (key flow, RSA) | one per service account | The only authentication mechanism that still works; see [The key file](#the-key-file) |
+| 4 | An exported **service-account key** (key flow, RSA) | one per service account | The only authentication mechanism that still works; see [The key file](#the-key-file). Keys created since 2026-12-04 no longer name their project, so the project id of item 1 goes into the key's Secret with it |
 | 5 | A chosen **region** | one per deployment | Install-time configuration, not a per-`Bucket` selector ([ADR 0005 D2](../adr/0005-the-operator-serves-one-project-in-one-region.md)) |
 | 6 | **Network egress** from the operator pod to three hosts | one per cluster | See [Network egress](#network-egress) |
 | 7 | A **Kubernetes cluster at 1.25 or newer** | one per deployment | Below it the CRD's admission-time guards silently do not exist. Derived, not declared — see [The cluster it runs on](#the-cluster-it-runs-on) |
@@ -76,10 +76,12 @@ The chart is `apiVersion: v2`, so the install path assumes Helm 3.
 
 ## One project per cluster
 
-One operator deployment serves exactly one project, and the project is not a setting: it is read
-from the `projectId` field of the key file the operator is given
-([ADR 0005 D1](../adr/0005-the-operator-serves-one-project-in-one-region.md)). There is no `Bucket`
-field that selects a project, and no way to move a `Bucket` from one project to another by editing
+One operator deployment serves exactly one project. It is set per deployment, as a project id
+stored next to the key in the key's Secret (`stackit.serviceAccountKey.projectIdKey`); left empty, it
+is read from the `projectId` field of the key file the operator is given
+([ADR 0005 D1](../adr/0005-the-operator-serves-one-project-in-one-region.md),
+[ADR 0019](../adr/0019-the-project-is-configured-and-the-keys-projectid-is-only-a-cross-check.md)).
+There is no `Bucket` field that selects a project, and no way to move a `Bucket` from one project to another by editing
 it.
 
 That is deliberate. Cross-project separation is enforced by the provider's own authorisation before
@@ -194,7 +196,8 @@ against a real exported key:
 ```jsonc
 {
   "id": "…",
-  "projectId": "00000000-0000-0000-0000-000000000000",   // example - the operator reads this field
+  "projectId": "00000000-0000-0000-0000-000000000000",   // example - OPTIONAL, absent from keys
+                                                         // created since 2026-12-04
   "active": true,
   "keyAlgorithm": "RSA_2048",                            // example
   "keyOrigin": "GENERATED",                              // example
@@ -216,21 +219,28 @@ What each party uses:
 
 | Field | Consumer |
 | --- | --- |
-| `projectId` | The operator, to bind the deployment to a project (`LoadAccount` in [stackit/client.go](../../stackit/client.go)) |
+| `projectId`, where the key carries one | The operator. With no project configured it is the project the deployment serves; with one configured it is only cross-checked, and a key naming another project is refused (`parseAccount` in [stackit/client.go](../../stackit/client.go), [ADR 0019](../adr/0019-the-project-is-configured-and-the-keys-projectid-is-only-a-cross-check.md)). The field is in no model of STACKIT's SDK; the API returned it as an undocumented extra, and keys created through the STACKIT Terraform provider since 2026-12-04 lack it (observed, not announced by STACKIT; keys created through the portal or the CLI were not checked) |
 | `credentials.iss` | The operator, for log lines only |
 | `validUntil`, where the key carries one | The operator, to export when the key in use expires ([ADR 0016 D10](../adr/0016-the-service-account-key-is-reloaded-only-after-it-is-proven.md)). A key file without the field is a normal shape, and then nothing is exported rather than a zero — see [monitoring.md](monitoring.md) |
 | everything else | The SDK's key flow; the operator never parses the private key |
 
 Two consequences of how it is read:
 
-* **A key path that is configured but unusable aborts startup.** A file that cannot be read, or JSON
-  without a `projectId`, makes the process exit rather than fall back to provisioning nothing
-  ([ADR 0005 D7](../adr/0005-the-operator-serves-one-project-in-one-region.md)).
+* **A key path that is configured but unusable aborts startup.** A file that cannot be read, JSON
+  without a `projectId` while no project is configured, or a `projectId` that contradicts the
+  configured project makes the process exit rather than fall back to provisioning nothing or adopt
+  the key's project ([ADR 0005 D7](../adr/0005-the-operator-serves-one-project-in-one-region.md)).
+  Because of the first of those, **configure the project on every new installation** — store the
+  project id in the key's Secret and name its data key in `stackit.serviceAccountKey.projectIdKey`
+  ([configuration.md](configuration.md#the-project-and-where-it-comes-from)). A deployment that
+  relies on the key's field refuses a rotation to a key without it (`StackitS3SaKeyReloadFailing`)
+  and crash-loops at its next restart.
 * **The key is re-read while the operator runs, and a replacement is proven before it is used.** The
   process polls the file every `stackit.serviceAccountKey.reloadInterval` (`30s` `# default`) and
   compares its content against the key in use; identical content is a no-op and costs no API call.
-  Content that differs is validated first — it must parse, carry a `projectId`, name the same
-  project the process started with, be accepted by the SDK, and mint a token in one live call made
+  Content that differs is validated first — it must parse, pass the project rule the start applied
+  (name no other project than the one the process is bound to, and name one at all when no project
+  is configured), be accepted by the SDK, and mint a token in one live call made
   with the candidate — and only then is the authenticated client swapped over. A candidate that
   fails any of those steps is refused and the running key is left exactly where it is, which is what
   keeps a truncated write or an already-revoked key from taking down a healthy operator
@@ -277,10 +287,12 @@ Everything below assumes items 1–4 exist in the StackIT account and the key fi
 #    the operator must know it - the chart sets POD_NAMESPACE for you.
 kubectl create namespace stackit-s3-provisioner-system
 
-# 2. The service-account key as a Secret. The data key name is free, but it must
-#    match stackit.serviceAccountKey.secretKey below (default: sa-key.json).
+# 2. The service-account key as a Secret, with the project id next to it. The data
+#    key names are free, but they must match stackit.serviceAccountKey.secretKey
+#    (default: sa-key.json) and stackit.serviceAccountKey.projectIdKey below.
 kubectl -n stackit-s3-provisioner-system create secret generic stackit-sa-key \
-  --from-file=sa-key.json=./account.json
+  --from-file=sa-key.json=./account.json \
+  --from-literal=project-id=00000000-0000-0000-0000-000000000000   # example
 
 # 3. Install. Without serviceAccountKey.secretName the operator comes up healthy
 #    and provisions nothing (skeleton mode) - see Failure modes.
@@ -288,10 +300,11 @@ helm repo add stackit-s3-provisioner https://guided-traffic.github.io/stackit-s3
 helm install stackit-s3-provisioner stackit-s3-provisioner/stackit-s3-provisioner \
   --namespace stackit-s3-provisioner-system \
   --set stackit.region=eu01 \
-  --set stackit.serviceAccountKey.secretName=stackit-sa-key
+  --set stackit.serviceAccountKey.secretName=stackit-sa-key \
+  --set stackit.serviceAccountKey.projectIdKey=project-id
 ```
 
-The two values this page is about:
+The values this page is about:
 
 ```yaml
 # values.yaml
@@ -304,13 +317,17 @@ stackit:
     secretName: ""                  # default (empty)
     # Data key inside that Secret; it is mounted at /etc/stackit/<secretKey>.
     secretKey: sa-key.json          # default
+    # Data key inside that Secret holding the project id, passed as
+    # STACKIT_PROJECT_ID. Empty => the project comes from the key's projectId.
+    projectIdKey: project-id        # example; "" is the default
 ```
 
-Both are read once at startup. Changing the region needs a pod restart
+All are read once at startup. Changing the region needs a pod restart
 ([ADR 0005 D8](../adr/0005-the-operator-serves-one-project-in-one-region.md)), and so does pointing
 the operator at a different Secret or a different data key, because both are rendered into the
-Deployment. Changing the *contents* of the Secret already referenced is the one change that needs no
-restart ([ADR 0016](../adr/0016-the-service-account-key-is-reloaded-only-after-it-is-proven.md)).
+Deployment, and so does changing the project id stored in the Secret, which reaches the process as
+an environment variable. Changing the *key file* in the Secret already referenced is the one change
+that needs no restart ([ADR 0016](../adr/0016-the-service-account-key-is-reloaded-only-after-it-is-proven.md)).
 `helm upgrade` rolls the Deployment anyway, so an upgrade that changes any of these restarts on its
 own. Every other value in the chart is documented in [the README reference](../../README.md).
 
@@ -373,20 +390,24 @@ deleted out of band — is on [credentials.md](credentials.md).
 | Grant the role | StackIT portal | **Project scope only.** Exact minimal role is an open gap |
 | Keep the default credentials group out of workloads | StackIT portal | Never a workload credential; each workload uses the group and Secret its own `Bucket` gets |
 | Export the key | StackIT portal | Key flow / RSA, JSON |
-| Create the Kubernetes Secret | `kubectl`, see above | The chart consumes an existing Secret; it does not create one |
+| Create the Kubernetes Secret | `kubectl`, see above | The chart consumes an existing Secret; it does not create one. It holds the key file and the project id |
 | Choose the region | Helm value | One per deployment |
 | Repeat for every further cluster | — | Never share a project between two deployments |
 
-Nothing pins which project a deployment is *expected* to serve. The project is whatever the mounted
-key names, so mounting the wrong key moves an entire cluster's provisioning into a different project
-with no configuration looking wrong and nothing checking it at startup. One narrow check exists and
-does not close this: a key *replaced while the operator runs* is compared against the project that
-process started with and refused if it names another one, but a restart erases that reference point
-and the new process adopts whatever the file says
+With `stackit.serviceAccountKey.projectIdKey` set, the project a deployment is *expected* to serve is
+pinned: a key naming another project is refused at startup and on reload
+([ADR 0019](../adr/0019-the-project-is-configured-and-the-keys-projectid-is-only-a-cross-check.md)).
+A key of another project that carries no `projectId` is not caught by that check; it is answered
+`403` into the configured project instead. Without the value nothing pins it: the project is
+whatever the mounted key names, so mounting the wrong key moves an entire cluster's provisioning into
+a different project with no configuration looking wrong and nothing checking it at startup. A key
+*replaced while the operator runs* is then still compared against the project that process started
+with, but a restart erases that reference point and the new process adopts whatever the file says
 ([ADR 0016 D4](../adr/0016-the-service-account-key-is-reloaded-only-after-it-is-proven.md)).
 Recorded under *Residual risks* in
-[ADR 0005](../adr/0005-the-operator-serves-one-project-in-one-region.md) and as a gap in
-[../security/tenancy-and-isolation.md](../security/tenancy-and-isolation.md).
+[ADR 0005](../adr/0005-the-operator-serves-one-project-in-one-region.md) and
+[ADR 0019](../adr/0019-the-project-is-configured-and-the-keys-projectid-is-only-a-cross-check.md), and
+as a gap in [../security/tenancy-and-isolation.md](../security/tenancy-and-isolation.md).
 
 ---
 
@@ -398,7 +419,8 @@ Run this after installing, before anyone depends on the cluster.
 
 ```bash
 kubectl -n stackit-s3-provisioner-system logs deploy/stackit-s3-provisioner | grep -i stackit
-# want: "StackIT client configured" with the project id and region from the key
+# want: "StackIT client configured" with the configured project id (or, without
+#       projectIdKey, the key's projectId) and the configured region
 # not:  "no StackIT service-account key configured; running in skeleton mode"
 ```
 
@@ -407,8 +429,11 @@ always exported; the alert that watches it is not, because the chart's whole `Pr
 gated on `monitoring.prometheusRule.enabled`, which defaults to `false`. See
 [monitoring.md](monitoring.md).
 
-**2. The project id is the one you meant.** The log line above prints it, taken from the key file.
-This is the only check that the right key was mounted; nothing automates it.
+**2. The project id is the one you meant.** The log line above prints it — the configured one, or
+the key file's when none is configured. Without a configured project this is the only check that the
+right key was mounted, and nothing automates it. With one, a key that names another project is
+refused at startup, but a key of another project that carries no `projectId` is not, so the check
+is still worth the look.
 
 **3. A `Bucket` reaches `Ready`.**
 
@@ -457,12 +482,14 @@ whole project and are never torn down with a `Bucket`.
 | What went wrong | What the operator shows | What to do |
 | --- | --- | --- |
 | No key configured at all | Pod healthy, probes green, log `running in skeleton mode`; every `Bucket` at phase `Pending`, `Ready=False`, reason `NotImplemented`, message `operator skeleton: no StackIT service-account key configured`; metric `stackit_s3_provisioner_skeleton_mode` = 1 (always exported); alert `StackitS3SkeletonMode` after 15m, severity critical, **only when `monitoring.prometheusRule.enabled` is set to true — it defaults to `false`, so a default install shows no alert at all** | Set `stackit.serviceAccountKey.secretName` and check the referenced Secret exists |
-| Key path configured but the file is missing, unreadable, empty or has no `projectId` | Startup aborts: log `unable to configure the StackIT client` with the path and the underlying `load StackIT service-account key: …`, then `CrashLoopBackOff`. This is intentional — the operator never degrades from "should provision" to "provisions nothing" ([ADR 0005 D7](../adr/0005-the-operator-serves-one-project-in-one-region.md)) | Check the Secret's data key name against `stackit.serviceAccountKey.secretKey`, and that the exported JSON is complete |
+| Key path configured but the file is missing, unreadable or empty, has no `projectId` while no project is configured (`… has no projectId field and no project id is configured (--stackit-project-id / STACKIT_PROJECT_ID)`), or names another project than the configured one (`… names project X, the operator is bound to Y`) | Startup aborts: log `unable to configure the StackIT client` with the path and the underlying `load StackIT service-account key: …`, then `CrashLoopBackOff`. This is intentional — the operator never degrades from "should provision" to "provisions nothing" ([ADR 0005 D7](../adr/0005-the-operator-serves-one-project-in-one-region.md)) | Check the Secret's data key name against `stackit.serviceAccountKey.secretKey`, and that the exported JSON is complete. For a missing `projectId`, configure the project ([configuration.md](configuration.md#the-project-and-where-it-comes-from)); for a contradicting one, fix the key or the project id |
+| `projectIdKey` set, the Secret has no such data key | Pod stuck in `CreateContainerConfigError`, no container log; the pod's events name the missing key | Add the project id to the Secret, or correct `projectIdKey` |
 | Key revoked or deleted after startup | `Ready=False`, reason `Failed`, immediately — no grace period. The failure arrives as a structured `400 {"error":"invalid_grant"}` from the token endpoint, not the `401`/`403` one would expect, because the key flow never reaches the object-storage API; a structured `400` is one of the enumerated definitive refusals ([ADR 0012 D6](../adr/0012-ready-describes-the-last-verified-state.md)). Verified live on 2026-08-25 | Issue a new key and write it into the **same** Secret; the operator picks it up without a restart once it has proven it ([ADR 0016](../adr/0016-the-service-account-key-is-reloaded-only-after-it-is-proven.md)) — see [credentials.md](credentials.md) for the procedure and [the window above](#the-key-file) for how long it takes. If the operator refuses the replacement it says so in the log and holds `stackit_s3_provisioner_sa_key_reload_failing` at `1` while it keeps using the old key. **Restarting the pod** is the fallback, and the only route when the reload is switched off (`stackit.serviceAccountKey.reloadInterval: "0"`) |
 | Role missing, too narrow, or removed from the project | Structured `403` from the API, classified as a definitive refusal ([ADR 0012 D6](../adr/0012-ready-describes-the-last-verified-state.md)): `Ready=False`, reason `Failed`, no readiness hold. `status.message` names the operation that was refused | Re-grant the role at project level and let the next reconcile run |
 | Role granted at **organisation** level | **Nothing.** Every `Bucket` goes `Ready`, every metric is green, and the tenant boundary is gone ([ADR 0005 D5](../adr/0005-the-operator-serves-one-project-in-one-region.md)) | Audit the grant in the portal. There is no in-cluster signal to wait for |
 | A workload handed a key from the project's **default credentials group** | **Nothing.** Its `Bucket` reaches `Ready`, its own credentials group is created and untouched, and the extra key is invisible to the operator — the reach it carries is over everything in the project the operator has not written a policy for | Audit the project's credentials groups and access keys in the portal, then move the workload onto the Secret its `Bucket` writes ([credentials.md](credentials.md)) |
-| Wrong key mounted (right shape, wrong project) | **Nothing** beyond the project id in the startup log. Buckets are provisioned correctly, in the wrong project | Compare the logged project id against the one intended, per cluster |
+| Wrong key mounted (right shape, wrong project), no project configured | **Nothing** beyond the project id in the startup log. Buckets are provisioned correctly, in the wrong project | Configure the project. Until then, compare the logged project id against the one intended, per cluster |
+| Wrong key mounted, project configured, key carries **no** `projectId` | Startup succeeds; every control-plane call into the configured project is answered `403`, so `Bucket` resources go `Ready=False`, reason `Failed`. **Not verified** against the live API for this exact case — it follows from the cross-project `403` measured on 2026-06-30 | Mount the key of the configured project |
 | `stackit.region` set to a region the `Bucket` resources do not ask for | Every `Bucket` at `Ready=False`, reason `Failed`, message `spec.region "X" does not match this operator's region "Y"; provisioning is limited to "Y"`. No provider call is made and nothing already provisioned is renamed or reassigned ([ADR 0005 D3, D4](../adr/0005-the-operator-serves-one-project-in-one-region.md)). Not requeued on a backoff — a retry cannot change a declared region | Fix `stackit.region` (needs a restart) or fix the CRs. Loud, but only once a `Bucket` is applied |
 | `stackit.region` set to a string that is not a real region | **Not verified, and this is the gap:** the operator validates nothing at startup, so this surfaces as failing provider calls rather than a startup error, and the exact failure was not tested | Check the region string against the provider's regions by hand |
 | Object storage never enabled in a fresh project | `Ready=False`, reason `Failed`, `status.message` beginning `bootstrap admin credentials` — see the caveat above | Enable object storage for the project once in the portal |
