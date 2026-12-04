@@ -113,9 +113,10 @@ func isDefinitive(err error) bool {
 // cached service-ready answer are all untouched, so a bad candidate cannot cost
 // availability.
 func (c *Client) reload(ctx context.Context, raw []byte, hash string, acc Account) error {
-	// The project check. One string comparison, no state, no configuration —
-	// and a guardrail for this process only, not a boundary: a restart erases
-	// the reference point (ADR 0016 D4).
+	// The project check. parseAccount already refuses a candidate naming
+	// another project; this keeps the invariant for callers that build acc
+	// themselves. With a configured project the reference point survives a
+	// restart; taken from the key alone it lasts one process (ADR 0016 D4).
 	if acc.ProjectID != c.ProjectID() {
 		return definitive(fmt.Errorf("candidate key names project %s, the operator is bound to %s",
 			acc.ProjectID, c.ProjectID()))
@@ -270,7 +271,12 @@ func (r *KeyReloader) tick(ctx context.Context) (ReloadResult, bool) {
 		return ReloadResult{}, false
 	}
 
-	acc, err := parseAccount(raw, r.keyPath)
+	// The candidate is held to the rule the start applied: with a configured
+	// project a key without projectId belongs to it, without one the key must
+	// name its project itself, or the next restart would crash-loop on a key
+	// the reload had accepted (ADR 0019 D4). reload then compares the result
+	// with the bound project.
+	acc, err := parseAccount(raw, r.keyPath, r.client.Account().configuredProject())
 	if err != nil {
 		return r.rejected(hash, definitive(err), true), true
 	}

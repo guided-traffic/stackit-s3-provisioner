@@ -45,7 +45,7 @@ func newIntegrationEnv(t *testing.T) *testEnv {
 	if _, err := os.Stat(keyPath); err != nil {
 		t.Skipf("SA key file %s not present: %v", keyPath, err)
 	}
-	acc, err := stackit.LoadAccount(keyPath)
+	acc, err := stackit.LoadAccount(keyPath, "")
 	if err != nil {
 		t.Fatalf("load account: %v", err)
 	}

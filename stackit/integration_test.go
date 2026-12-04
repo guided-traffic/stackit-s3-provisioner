@@ -20,11 +20,11 @@ func integrationClients(t *testing.T) (*Client, *Client) {
 	t.Helper()
 	p1, p2 := accountPaths(t)
 
-	a1, err := LoadAccount(p1)
+	a1, err := LoadAccount(p1, "")
 	if err != nil {
 		t.Fatalf("load account 1: %v", err)
 	}
-	a2, err := LoadAccount(p2)
+	a2, err := LoadAccount(p2, "")
 	if err != nil {
 		t.Fatalf("load account 2: %v", err)
 	}

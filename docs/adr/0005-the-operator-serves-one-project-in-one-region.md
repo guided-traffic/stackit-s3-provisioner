@@ -8,14 +8,17 @@ reconstructed from the feasibility findings of that date rather than from a desi
 Amended on 2026-09-19 by
 [ADR 0016](0016-the-service-account-key-is-reloaded-only-after-it-is-proven.md): D8 held for the
 project, the region *and* the credential; the credential half is struck through there and replaced
-by that record. Project and region remain fixed at process start.
+by that record. Project and region remain fixed at process start. Amended on 2026-12-04 by
+[ADR 0019](0019-the-project-is-configured-and-the-keys-projectid-is-only-a-cross-check.md): the project is configuration, and the key's `projectId`
+is only a cross-check; D1, the project row of D2 and D7 are struck through in place and replaced by
+that record.
 
-Implemented and in use: the project comes from the service-account key, the region is an install-time
+Implemented and in use: the project comes from `--stackit-project-id` or, when that is unset, from
+the service-account key ([ADR 0019](0019-the-project-is-configured-and-the-keys-projectid-is-only-a-cross-check.md)), the region is an install-time
 setting defaulting to `eu01`, a `Bucket` whose `spec.region` disagrees with the operator's region is
 parked as a configuration fault, and an operator started without a key runs in skeleton mode and
-makes no provider call. Three items are open and all three are named under Residual risks: nothing
-declares or checks which project a deployment is expected to serve, so the binding is whatever the
-mounted key names; the exact minimal project-scoped role the service account should hold is still
+makes no provider call. Three items are open and all three are named under Residual risks: a deployment that configures no
+project still binds to whatever the mounted key names; the exact minimal project-scoped role the service account should hold is still
 unknown, so deployments today are granted a broader role than the decision wants; and whether bucket
 names are unique per project or shared across the projects of a region was never answered.
 
@@ -78,18 +81,20 @@ cluster in skeleton mode looks entirely healthy while provisioning nothing.
 
 ## Decision
 
-**D1 — One operator deployment serves exactly one project, and the binding comes from the key.**
-The project id is read from the `projectId` field of the service-account key the operator is given.
-There is no project setting, and no `Bucket` field selects a project. The credential decides which
-project the deployment serves, which is what keeps cross-project separation a property of the
-provider's authorisation rather than of this code.
+**D1 — One operator deployment serves exactly one project~~, and the binding comes from the key~~.**
+~~The project id is read from the `projectId` field of the service-account key the operator is given.
+There is no project setting, and no `Bucket` field selects a project.~~ The source of the project id
+was replaced on 2026-12-04 by [ADR 0019](0019-the-project-is-configured-and-the-keys-projectid-is-only-a-cross-check.md): a configured project id, with the
+key's `projectId` as fallback and cross-check. No `Bucket` field selects a project. The credential
+still decides what the deployment can reach, which is what keeps cross-project separation a property
+of the provider's authorisation rather than of this code.
 
 **D2 — One operator deployment provisions in exactly one region, chosen at install time.**
 The region is operator-wide configuration, not per resource.
 
 | Binding | Set by | Value |
 | --- | --- | --- |
-| Project | `--stackit-sa-key-path` / `STACKIT_SERVICE_ACCOUNT_KEY_PATH`, chart `stackit.serviceAccountKey.secretName` + `stackit.serviceAccountKey.secretKey` | the key file's own `projectId`; no default |
+| Project | ~~`--stackit-sa-key-path` / `STACKIT_SERVICE_ACCOUNT_KEY_PATH`, chart `stackit.serviceAccountKey.secretName` + `stackit.serviceAccountKey.secretKey`~~ `--stackit-project-id` / `STACKIT_PROJECT_ID`, chart `stackit.serviceAccountKey.projectIdKey` ([ADR 0019](0019-the-project-is-configured-and-the-keys-projectid-is-only-a-cross-check.md)) | ~~the key file's own `projectId`; no default~~ the configured project id, else the key file's own `projectId`; no default |
 | Region | `--stackit-region` / `STACKIT_REGION`, chart `stackit.region` | `eu01` &nbsp;`# default` |
 | Bucket's declared region | `spec.region` on the `Bucket` | `eu01` &nbsp;`# default`, applied by the CRD |
 
@@ -118,8 +123,9 @@ published as `stackit_s3_provisioner_skeleton_mode` so that a cluster which sile
 nothing is an alertable condition rather than a discovery.
 
 **D7 — A configured key that cannot be used is a startup failure, not a degraded run.** Skeleton mode
-is entered only when no key path is configured at all. A key path that cannot be read, or whose JSON
-carries no `projectId`, aborts startup. The operator never falls back from "should provision" to
+is entered only when no key path is configured at all. A key path that cannot be read, ~~or whose JSON
+carries no `projectId`,~~ whose JSON carries no `projectId` while no project is configured, or whose
+`projectId` contradicts the configured one ([ADR 0019](0019-the-project-is-configured-and-the-keys-projectid-is-only-a-cross-check.md) D2, D3) aborts startup. The operator never falls back from "should provision" to
 "provisions nothing".
 
 **D8 — The project and the region are fixed for the lifetime of the process.** They are resolved at
@@ -219,7 +225,8 @@ rather than the authorisation error one would expect. Recovering from it no long
 restart — [ADR 0016](0016-the-service-account-key-is-reloaded-only-after-it-is-proven.md) — but the
 window until the replacement lands is still an outage for the whole fleet.
 
-Nothing pins the project a deployment is expected to serve. The project is whatever the mounted key
+Nothing pins the project a deployment is expected to serve, unless it configures one under
+[ADR 0019](0019-the-project-is-configured-and-the-keys-projectid-is-only-a-cross-check.md), which then refuses a contradicting key at every start. The project is whatever the mounted key
 names, so mounting the wrong key moves an entire cluster's provisioning into a different project
 without any configuration looking wrong. There is no setting to declare the expected project id and
 no check that the key matches it. The in-process check of

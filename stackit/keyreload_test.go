@@ -33,6 +33,12 @@ func withOtherProject() saKeyOption {
 	return func(doc map[string]any) { doc["projectId"] = otherProject }
 }
 
+// withoutProjectID drops projectId, the shape of every key the provider has
+// issued since late 2026.
+func withoutProjectID() saKeyOption {
+	return func(doc map[string]any) { delete(doc, "projectId") }
+}
+
 // withTokenEndpoint points the key flow at a local token server. The SDK reads
 // credentials.tokenEndpoint whenever no explicit token URL is configured, which
 // is what makes the whole key flow — signing an assertion, exchanging it for an
@@ -312,6 +318,72 @@ func TestReloadAcceptsAProvenKey(t *testing.T) {
 	}
 }
 
+// configureProject marks the client's project as configured rather than read
+// from the key, the state a deployment with --stackit-project-id starts in.
+func (e *reloadEnv) configureProject() {
+	st := *e.client.state.Load()
+	st.account.ProjectConfigured = true
+	e.client.state.Store(&st)
+}
+
+// TestReloadAcceptsAKeyWithoutProjectID pins that, with a configured project,
+// a rotation to a key the provider issued without projectId keeps the operator
+// on its bound project instead of being refused.
+func TestReloadAcceptsAKeyWithoutProjectID(t *testing.T) {
+	env := newReloadEnv(t)
+	env.configureProject()
+	env.mustApply(t)
+	env.rewrite(t, withoutProjectID())
+
+	env.mustApply(t)
+
+	acc := env.client.Account()
+	if acc.ProjectID != fakeProject || !acc.ProjectConfigured {
+		t.Errorf("account = (%q, configured %v), want (%q, true)", acc.ProjectID, acc.ProjectConfigured, fakeProject)
+	}
+}
+
+// TestReloadRejectsAKeyWithoutProjectIDWhenNoneIsConfigured pins the other
+// half: without a configured project the reload refuses what the next start
+// would refuse, so the rotation raises the reload alert instead of surfacing
+// as a crash loop at the next restart.
+func TestReloadRejectsAKeyWithoutProjectIDWhenNoneIsConfigured(t *testing.T) {
+	env := newReloadEnv(t)
+	env.mustApply(t)
+	live := env.client.keyHash()
+	env.rewrite(t, withoutProjectID())
+
+	res, _ := env.tick(t)
+
+	if res.Outcome != ReloadRejected || !res.Definitive {
+		t.Fatalf("outcome = %q definitive %v (err %v), want a definitive rejection", res.Outcome, res.Definitive, res.Err)
+	}
+	if res.Err == nil || !strings.Contains(res.Err.Error(), "STACKIT_PROJECT_ID") {
+		t.Errorf("Err = %v, want it to name the setting that fixes it", res.Err)
+	}
+	if env.client.keyHash() != live {
+		t.Errorf("the running key was displaced")
+	}
+}
+
+// TestReloadForeignProjectIsRefusedWhenConfigured pins that a configured
+// project is not overridden by a candidate naming another one.
+func TestReloadForeignProjectIsRefusedWhenConfigured(t *testing.T) {
+	env := newReloadEnv(t)
+	env.configureProject()
+	env.mustApply(t)
+	env.rewrite(t, withOtherProject())
+
+	res, _ := env.tick(t)
+
+	if res.Outcome != ReloadRejected || !res.Definitive {
+		t.Fatalf("outcome = %q definitive %v (err %v), want a definitive rejection", res.Outcome, res.Definitive, res.Err)
+	}
+	if !strings.Contains(res.Err.Error(), otherProject) || !strings.Contains(res.Err.Error(), fakeProject) {
+		t.Errorf("Err = %v, want it to name both projects", res.Err)
+	}
+}
+
 func TestReloadUnchangedContentIsANoOp(t *testing.T) {
 	env := newReloadEnv(t)
 	env.mustApply(t)
@@ -350,7 +422,7 @@ func TestReloadRejectsWithoutDisplacingTheRunningKey(t *testing.T) {
 			definitive: true,
 		},
 		{
-			name:       "no projectId",
+			name:       "no key material",
 			corrupt:    func(_ *testing.T, env *reloadEnv) { env.file.write([]byte(`{"credentials":{"iss":"x"}}`)) },
 			definitive: true,
 		},

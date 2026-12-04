@@ -437,6 +437,14 @@ stackit:
   serviceAccountKey:
     secretName: ""
     secretKey: sa-key.json
+    # projectIdKey names a key in the same Secret that holds the StackIT project
+    # id the operator provisions in. It is passed as STACKIT_PROJECT_ID, read
+    # once at startup. Leave it empty to take the project from the key file's
+    # own projectId field, which keys issued since late 2026 no longer carry.
+    # When set, a key file naming a different project is refused at startup and
+    # on reload. Changing the value in the Secret takes effect on the next
+    # restart only.
+    projectIdKey: ""
     # reloadInterval is how often the operator re-reads the mounted key file and,
     # when the content has changed, proves the new key before putting it to work.
     #

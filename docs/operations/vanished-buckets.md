@@ -133,7 +133,7 @@ Three causes, in rough order of how often they occur:
 | Cause | Tell |
 | --- | --- |
 | Somebody deleted the bucket in the STACKIT console, or a cleanup script did | One `Bucket` affected, or a few. The bucket is absent in the console too |
-| The operator was restarted with a service-account key for a **different project** | *Every* provisioned `Bucket` reports it at once. Check the project id the operator logs at startup against the one the buckets live in |
+| The operator was restarted bound to a **different project** — a key for another project with no project configured, or a changed project id under `stackit.serviceAccountKey.projectIdKey` | *Every* provisioned `Bucket` reports it at once. Check the project id the operator logs at startup against the one the buckets live in. With a project configured, a key that names another project does not get this far: startup fails instead ([configuration.md](configuration.md#the-project-and-where-it-comes-from)) |
 | The bucket was never in this project to begin with (a restore into the wrong environment) | Same fleet-wide shape, but the `Bucket` CRs are also new |
 
 The fleet-wide case is bounded on purpose: this fault does **not** trip the

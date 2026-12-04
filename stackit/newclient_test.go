@@ -15,7 +15,7 @@ func writeTestSAKey(t *testing.T) string {
 func TestNewClient(t *testing.T) {
 	t.Run("valid key file", func(t *testing.T) {
 		path := writeTestSAKey(t)
-		acc, err := LoadAccount(path)
+		acc, err := LoadAccount(path, "")
 		if err != nil {
 			t.Fatalf("LoadAccount: %v", err)
 		}
@@ -25,6 +25,22 @@ func TestNewClient(t *testing.T) {
 		}
 		if c.ProjectID() != fakeProject || c.Region() != RegionEU01 {
 			t.Errorf("client identity = (%q, %q)", c.ProjectID(), c.Region())
+		}
+	})
+
+	t.Run("key without projectId, project configured", func(t *testing.T) {
+		const configured = "11111111-1111-1111-1111-111111111111"
+		path := newKeyFile(t, buildSAKey(t, withoutProjectID())).path
+		acc, err := LoadAccount(path, configured)
+		if err != nil {
+			t.Fatalf("LoadAccount: %v", err)
+		}
+		c, err := NewClient(acc, RegionEU01)
+		if err != nil {
+			t.Fatalf("NewClient: %v", err)
+		}
+		if c.ProjectID() != configured || !c.Account().ProjectConfigured {
+			t.Errorf("account = (%q, configured %v), want (%q, true)", c.ProjectID(), c.Account().ProjectConfigured, configured)
 		}
 	})
 

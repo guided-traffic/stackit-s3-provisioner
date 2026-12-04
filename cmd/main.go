@@ -44,6 +44,7 @@ func main() {
 	var probeAddr string
 	var enableLeaderElection bool
 	var saKeyPath string
+	var projectID string
 	var saKeyReloadInterval time.Duration
 	var region string
 	var adminSecretName string
@@ -85,6 +86,10 @@ func main() {
 			"which is what stops a truncated write or a revoked key from taking down a healthy "+
 			"operator. Can also be set via STACKIT_SERVICE_ACCOUNT_KEY_RELOAD_INTERVAL. Set to 0 to "+
 			"disable the reload, which restores the restart-only behaviour exactly.")
+	flag.StringVar(&projectID, "stackit-project-id", os.Getenv("STACKIT_PROJECT_ID"),
+		"StackIT project the operator provisions in. Can also be set via STACKIT_PROJECT_ID. "+
+			"When empty the project is taken from the key file's projectId; when set, a key "+
+			"naming a different project is refused at startup and on reload.")
 	flag.StringVar(&region, "stackit-region", envOrDefault("STACKIT_REGION", stackit.RegionEU01),
 		"StackIT region the operator provisions in. Can also be set via STACKIT_REGION.")
 	flag.StringVar(&adminSecretName, "admin-credentials-secret-name",
@@ -277,7 +282,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	stackitClient, err := newStackitClient(saKeyPath, region, operatorNamespace)
+	stackitClient, err := newStackitClient(saKeyPath, projectID, region, operatorNamespace)
 	if err != nil {
 		setupLog.Error(err, "unable to configure the StackIT client", "path", saKeyPath)
 		os.Exit(1)
@@ -361,7 +366,7 @@ func main() {
 // the operator runs in skeleton mode and makes no cloud call at all
 // (ADR 0005 D6). A key that is configured but unusable is a startup failure and
 // never a silent fall back to skeleton mode (ADR 0005 D7).
-func newStackitClient(saKeyPath, region, operatorNamespace string) (*stackit.Client, error) {
+func newStackitClient(saKeyPath, projectID, region, operatorNamespace string) (*stackit.Client, error) {
 	if saKeyPath == "" {
 		setupLog.Info("no StackIT service-account key configured; running in skeleton mode")
 		return nil, nil
@@ -371,7 +376,7 @@ func newStackitClient(saKeyPath, region, operatorNamespace string) (*stackit.Cli
 	if operatorNamespace == "" {
 		return nil, errors.New("operator namespace unknown; set POD_NAMESPACE (or --operator-namespace) when a StackIT key is configured")
 	}
-	acc, err := stackit.LoadAccount(saKeyPath)
+	acc, err := stackit.LoadAccount(saKeyPath, projectID)
 	if err != nil {
 		return nil, fmt.Errorf("load StackIT service-account key: %w", err)
 	}

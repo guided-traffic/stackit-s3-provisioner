@@ -131,7 +131,7 @@ func run(keyPath, prefix, region string, doDelete, withAdmin bool, timeout time.
 
 // newClient loads the service-account key and binds a client to the region.
 func newClient(keyPath, region string) (*stackit.Client, error) {
-	acc, err := stackit.LoadAccount(keyPath)
+	acc, err := stackit.LoadAccount(keyPath, "")
 	if err != nil {
 		return nil, fmt.Errorf("load account: %w", err)
 	}

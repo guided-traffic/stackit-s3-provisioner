@@ -443,17 +443,28 @@ proves the new key before using it
 rotation is: write the new key into the Secret, then watch.
 
 1. **Issue a new key** for the *same* STACKIT project, in the STACKIT console or through whatever
-   issues them for you. A key for a different project is refused by the running process — see
-   [the project guard](#the-project-guard-is-not-a-boundary).
+   issues them for you. A key that names a different project is refused — see
+   [the project guard](#the-project-guard-is-not-a-boundary). Keys created since 2026-12-04 carry no
+   `projectId` at all (observed, not announced by STACKIT). If `stackit.serviceAccountKey.projectIdKey`
+   is empty, the deployment took its project from that field at startup, and a rotation to such a
+   key is refused: the log names `STACKIT_PROJECT_ID`, `StackitS3SaKeyReloadFailing` fires, and the
+   process keeps the old key until it expires or the pod restarts — the **next restart crash-loops**
+   with `has no projectId field and no project id is configured`. Set `projectIdKey` before or
+   together with this rotation ([configuration.md](configuration.md#the-project-and-where-it-comes-from)).
 2. **Write it into the Secret** the chart's `stackit.serviceAccountKey.secretName` names, under the
-   data key `stackit.serviceAccountKey.secretKey` names (`sa-key.json` # default). Whatever writes
-   it is yours: an external secret operator, SOPS, or by hand.
+   data key `stackit.serviceAccountKey.secretKey` names (`sa-key.json` # default), next to the
+   project id under the data key `projectIdKey` names. Whatever writes it is yours: an external
+   secret operator, SOPS, or by hand. Write both data keys every time: a tool that replaces the
+   Secret's whole data map drops a project id it was not given, and the pod then fails to start at
+   its next restart (`CreateContainerConfigError`).
 
    ```bash
    NS=stackit-s3-provisioner-system      # example; the release namespace
    kubectl -n $NS create secret generic stackit-sa-key \
      --from-file=sa-key.json=./new-key.json \
+     --from-literal=project-id=00000000-0000-0000-0000-000000000000 \
      --dry-run=client -o yaml | kubectl apply -f -
+   # project-id is "# example" - the data key projectIdKey names; omit it only if that value is empty
    ```
 
 3. **Wait out the window.** The kubelet needs up to about 90 seconds to refresh the file inside the
@@ -477,8 +488,9 @@ rotation is: write the new key into the Secret, then watch.
 
 ### If the operator refuses the new key
 
-A candidate that does not parse, names a different project, is not usable key material, or that the
-provider will not mint a token with, is **discarded** — the operator carries on with the key it
+A candidate that does not parse, names a different project, names none while no project is
+configured, is not usable key material, or that the provider will not mint a token with, is
+**discarded** — the operator carries on with the key it
 already holds. That is deliberate: it means a truncated write or an already-revoked key cannot take
 down a healthy operator. It also means a failed rotation is invisible from the outside until the old
 key expires, so it has its own signals:
@@ -497,11 +509,25 @@ answer, is retried every interval. So a key that is simply slow to propagate act
 
 ### The project guard is not a boundary
 
-The running process refuses a candidate whose `projectId` differs from the one it started with. That
-comparison lives in memory, so a **pod restart erases it**: the new process has no memory of the
-previous project and adopts whatever the mounted key names. The guard is worth having because it is
-free, not because it protects anything
-([ADR 0016](../adr/0016-the-service-account-key-is-reloaded-only-after-it-is-proven.md) D4).
+The running process refuses a candidate whose `projectId` differs from the project it is bound to.
+A candidate with no `projectId` is held to the rule the process started under: with a configured
+project it belongs to that project and goes through the rest of the proof, without one it is
+refused. How far the guard reaches depends on where the project came from
+([ADR 0019](../adr/0019-the-project-is-configured-and-the-keys-projectid-is-only-a-cross-check.md)):
+
+- **With `projectIdKey` set**, the project is configuration, so a restart keeps it: a key naming
+  another project is refused at every start as well, and the pod crash-loops instead of adopting it.
+  A key of another project that carries **no** `projectId` is still not caught — there is nothing
+  in it to compare. The provider answers its control-plane calls into the configured project with
+  `403`, but the reload's one probe call may not, so such a key is probably adopted on reload and
+  only then fails every call
+  ([ADR 0019](../adr/0019-the-project-is-configured-and-the-keys-projectid-is-only-a-cross-check.md),
+  *Residual risks*).
+- **Without it**, the comparison lives in memory, so a **pod restart erases it**: the new process
+  has no memory of the previous project and adopts whatever the mounted key names
+  ([ADR 0016](../adr/0016-the-service-account-key-is-reloaded-only-after-it-is-proven.md) D4).
+
+Either way it is a cross-check, not a boundary.
 
 What actually protects the data if the wrong key is ever mounted is
 [ADR 0015](../adr/0015-a-provisioned-bucket-is-never-re-created-implicitly.md): every provisioned
@@ -516,7 +542,8 @@ rotation is then steps 1 and 2 above, followed by:
 ```bash
 kubectl -n $NS rollout restart deploy/stackit-s3-provisioner
 kubectl -n $NS logs deploy/stackit-s3-provisioner | grep 'StackIT client configured'
-# expected: the project id from the NEW key, and the configured region
+# expected: the configured project id (without projectIdKey: the one from the NEW key),
+#           and the configured region
 ```
 
 With the reload off, none of the `sa_key` metrics is exported, so neither the expiry warning nor the

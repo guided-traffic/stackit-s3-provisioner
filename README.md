@@ -9,9 +9,11 @@ A Kubernetes operator that turns one `Bucket` custom resource into one isolated 
 **STACKIT Object Storage**: a bucket, its own credentials group, an S3 access key, an explicit
 deny-based bucket policy that keeps every other workload in the project out, and a Secret in the
 `Bucket`'s namespace carrying the credentials *and* the connection parameters an application needs.
-One operator deployment serves one STACKIT project in one region, bound by a service-account key
-([ADR 0005](docs/adr/0005-the-operator-serves-one-project-in-one-region.md)). It never writes a
-`Bucket`'s spec or labels, so a Git repository stays the single source of truth
+One operator deployment serves one STACKIT project in one region: the project id it is configured
+with, or else the one its service-account key names
+([ADR 0005](docs/adr/0005-the-operator-serves-one-project-in-one-region.md),
+[ADR 0019](docs/adr/0019-the-project-is-configured-and-the-keys-projectid-is-only-a-cross-check.md)).
+It never writes a `Bucket`'s spec or labels, so a Git repository stays the single source of truth
 ([ADR 0010](docs/adr/0010-the-operator-never-writes-to-a-bucket-spec.md)).
 
 ```mermaid
@@ -159,14 +161,17 @@ helm repo update
 
 kubectl create namespace stackit-s3-provisioner-system        # example
 
-# The STACKIT service-account key (key flow: an RSA private key embedded in the JSON).
+# The STACKIT service-account key (key flow: an RSA private key embedded in the JSON),
+# and next to it the id of the project the operator provisions in.
 kubectl -n stackit-s3-provisioner-system create secret generic stackit-sa-key \
-  --from-file=sa-key.json=./account.json
+  --from-file=sa-key.json=./account.json \
+  --from-literal=project-id=00000000-0000-0000-0000-000000000000   # example
 
 helm install stackit-s3-provisioner stackit-s3-provisioner/stackit-s3-provisioner \
   --namespace stackit-s3-provisioner-system \
   --set stackit.region=eu01 \
-  --set stackit.serviceAccountKey.secretName=stackit-sa-key
+  --set stackit.serviceAccountKey.secretName=stackit-sa-key \
+  --set stackit.serviceAccountKey.projectIdKey=project-id
 
 kubectl -n stackit-s3-provisioner-system rollout status deploy/stackit-s3-provisioner
 ```
@@ -174,6 +179,12 @@ kubectl -n stackit-s3-provisioner-system rollout status deploy/stackit-s3-provis
 Leaving `stackit.serviceAccountKey.secretName` empty is **skeleton mode**: `Bucket` resources
 reconcile, no cloud call is made, and every `Bucket` reports `Ready=False` with reason
 `NotImplemented`.
+
+Leaving `stackit.serviceAccountKey.projectIdKey` empty takes the project from the key file's own
+`projectId` field. Keys created since 2026-12-04 no longer carry it (observed, not announced by
+STACKIT), and such a key then fails at startup. Why the project is configured, and what happens at
+the next rotation to a deployment that relies on the field:
+[docs/operations/configuration.md](docs/operations/configuration.md#the-project-and-where-it-comes-from).
 
 A minimal `Bucket` — save it as `bucket.yaml`:
 
@@ -217,7 +228,8 @@ helm repo update
 helm upgrade stackit-s3-provisioner stackit-s3-provisioner/stackit-s3-provisioner \
   --namespace stackit-s3-provisioner-system \
   --set stackit.region=eu01 \
-  --set stackit.serviceAccountKey.secretName=stackit-sa-key
+  --set stackit.serviceAccountKey.secretName=stackit-sa-key \
+  --set stackit.serviceAccountKey.projectIdKey=project-id
 kubectl -n stackit-s3-provisioner-system rollout status deploy/stackit-s3-provisioner
 ```
 
@@ -388,6 +400,12 @@ stackit:
   serviceAccountKey:
     secretName: ""                       # default; empty = skeleton mode
     secretKey: sa-key.json               # default; mounted at /etc/stackit/<secretKey>
+    projectIdKey: ""                     # default; empty = project from the key file's projectId.
+                                         # example: project-id - a data key in the same Secret
+                                         # holding the project id, passed as STACKIT_PROJECT_ID and
+                                         # read once at startup; a key naming another project is
+                                         # refused. Set on a Secret without that key, the pod does
+                                         # not start (CreateContainerConfigError)
     reloadInterval: "30s"                # default; how often the mounted key file is re-read and
                                          # a changed key proven before it is swapped in - Go
                                          # duration WITH a unit, "0" restores restart-only
@@ -435,8 +453,9 @@ values render Kubernetes objects instead and map to no flag — `crds.install`, 
 `affinity`, `clone.networkPolicy.enabled`, everything under `monitoring`, and `clone.resources`,
 which is passed as the `CLONE_JOB_RESOURCES` environment variable. `logging.level` is passed as
 the `LOGLEVEL` environment variable on purpose — a rendered flag would win over it, and the
-variable is what `kubectl set env` can change. Eight of the operator's flags have no chart key at
-all.
+variable is what `kubectl set env` can change. `stackit.serviceAccountKey.projectIdKey` is passed
+as the `STACKIT_PROJECT_ID` environment variable, read out of the key's Secret, because a flag
+cannot reference a Secret. Eight of the operator's flags have no chart key at all.
 
 | Flag / environment variable | Default | Meaning |
 | --- | --- | --- |
@@ -444,6 +463,7 @@ all.
 | `--operator-namespace` / `POD_NAMESPACE` | the pod's namespace, injected by the chart | Where that Secret and every clone Job live. |
 | `--metrics-bind-address` | `:8080` | The metrics listener. The chart passes it explicitly, at this value. |
 | `--health-probe-bind-address` | `:8081` | The liveness and readiness listener. The chart passes it explicitly, at this value. |
+| `--stackit-project-id` / `STACKIT_PROJECT_ID` | empty — the project comes from the key file's `projectId` | The project the operator provisions in. The chart sets `STACKIT_PROJECT_ID` from the Secret data key named by `stackit.serviceAccountKey.projectIdKey` and never renders the flag. |
 | `--zap-log-level` / `LOGLEVEL` | `debug` (development mode) | The log level. The chart sets `LOGLEVEL` from `logging.level` and never renders the flag. |
 | `--zap-devel`, `--zap-encoder`, `--zap-stacktrace-level`, `--zap-time-encoding` | development mode on: console encoder, stack traces from `warn`, RFC 3339 timestamps | The logger's remaining knobs. Only the level has a key; these four keep the operator's built-in defaults, so the log format under this chart is always console lines. |
 

@@ -57,11 +57,11 @@ func rotationAccounts(t *testing.T) (before, after string) {
 		}
 	}
 
-	a, err := LoadAccount(before)
+	a, err := LoadAccount(before, "")
 	if err != nil {
 		t.Fatalf("load %s: %v", before, err)
 	}
-	b, err := LoadAccount(after)
+	b, err := LoadAccount(after, "")
 	if err != nil {
 		t.Fatalf("load %s: %v", after, err)
 	}
@@ -171,7 +171,7 @@ func TestIntegrationKeyRotation(t *testing.T) {
 	before, after := rotationAccounts(t)
 	staged := newStagedKey(t, before)
 
-	acc, err := LoadAccount(staged.path)
+	acc, err := LoadAccount(staged.path, "")
 	if err != nil {
 		t.Fatalf("load staged key: %v", err)
 	}
