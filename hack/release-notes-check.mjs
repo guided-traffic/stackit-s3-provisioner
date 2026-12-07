@@ -6,15 +6,41 @@
 // every release or, worse, publishes notes without a single entry. Both have
 // happened, so the check asserts on the rendered entries, not on exit status.
 //
-// Run it through `make release-notes-check`, which installs the dependencies.
+// Run it through `make release-notes-check`, which installs the dependencies
+// from package-lock.json with `npm ci`.
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const cwd = process.cwd();
-const require = createRequire(join(cwd, "package.json"));
-const load = async (name) => import(pathToFileURL(require.resolve(name)).href);
+
+// semantic-release 26 loads a plugin through @semantic-release/core, from the
+// core's own install first and from the project only when that finds nothing
+// (@semantic-release/core lib/plugins/utils.js:
+// resolveFrom.silent(__dirname, name) || resolveFrom(cwd, name)). A copy nested
+// under the core wins over the project's; the walk up from the core reaches the
+// project root before it could see a copy nested under
+// node_modules/semantic-release, so a root pin shadows the version
+// semantic-release depends on. Resolving the same way keeps this check on the
+// copy the Semantic Release job loads; resolving from the project alone misses
+// a copy nested under the core.
+const projectRequire = createRequire(join(cwd, "package.json"));
+const semanticReleaseRequire = createRequire(projectRequire.resolve("semantic-release/package.json"));
+const pluginLoaderRequire = createRequire(
+  join(dirname(semanticReleaseRequire.resolve("@semantic-release/core")), "lib", "plugins", "utils.js"),
+);
+const load = async (name) => {
+  let path;
+  try {
+    path = pluginLoaderRequire.resolve(name);
+  } catch {
+    path = projectRequire.resolve(name);
+  }
+  const { version } = JSON.parse(readFileSync(join(dirname(path), "package.json"), "utf8"));
+  console.log(`${name} ${version} from ${path.replace(cwd + "/", "")}`);
+  return import(pathToFileURL(path).href);
+};
 
 const releaserc = JSON.parse(readFileSync(join(cwd, ".releaserc.json"), "utf8"));
 const pluginConfig = (name) => {
@@ -55,7 +81,7 @@ const notes = await generateNotes(pluginConfig("@semantic-release/release-notes-
   ...context,
   nextRelease: { type, version: "1.1.0", gitTag: "v1.1.0", gitHead: "a".repeat(40) },
 });
-for (const expected of ["add a feature", "fix a dependency"]) {
+for (const expected of ["Features", "Bug Fixes", "add a feature", "fix a dependency"]) {
   if (!notes.includes(expected)) throw new Error(`release notes lack "${expected}":\n${notes}`);
 }
 console.log(`release type ${type}; release notes rendered:\n${notes}`);

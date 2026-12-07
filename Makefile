@@ -115,8 +115,9 @@ test-helm-render: ## Render the Helm chart and assert on the user-facing RBAC ob
 
 ##@ Release tooling
 
-# npm install, not npm ci: there is no lockfile, and the Semantic Release job
-# resolves package.json the same way, so this sees what a release would load.
+# npm ci from package-lock.json, like the Semantic Release job, so this sees the
+# exact tree a release would load; an npm bump changes the lockfile and nothing
+# else can.
 # CI installs exactly the version in .nvmrc; a local node only has to match its
 # major, because a system package manager cannot be pinned to a patch release.
 .PHONY: release-notes-check
@@ -126,7 +127,7 @@ release-notes-check: ## Render release notes with the installed semantic-release
 	if [ "$$want" != "$$have" ]; then \
 		echo "node $$(node --version) is on PATH, but .nvmrc pins $$(cat .nvmrc): install Node $$want"; exit 1; \
 	fi
-	npm install --no-audit --no-fund --no-package-lock
+	npm ci --no-audit --no-fund
 	npm audit signatures
 	node hack/release-notes-check.mjs
 

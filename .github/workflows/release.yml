@@ -884,8 +884,10 @@ jobs:
         with:
           node-version-file: .nvmrc
 
+      # npm ci from package-lock.json: the tree the Release Tooling Check proved, not one
+      # re-resolved at release time.
       - name: Install dependencies
-        run: npm install
+        run: npm ci
 
       - name: Verify the integrity of provenance attestations and registry signatures for installed dependencies
         run: npm audit signatures

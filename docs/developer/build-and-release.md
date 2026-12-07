@@ -94,8 +94,9 @@ conventional-commit analysis, release notes, a GitHub release, and a
 `chore(release): <version> [skip ci]` commit whose only asset is
 [`.github/badges/coverage.json`](../../.github/badges/coverage.json) — the badge the combined-coverage
 job produced earlier in the same run. Publishing that release is what triggers `build.yml`.
-[`package.json`](../../package.json) exists only to pin those Node dev-dependencies; no JavaScript
-ships.
+[`package.json`](../../package.json) exists only to pin those Node dev-dependencies, and
+[`package-lock.json`](../../package-lock.json) fixes the whole tree under them; the job installs it
+with `npm ci`. No JavaScript ships.
 
 ### The release tooling is checked before the merge
 
@@ -114,21 +115,37 @@ From 2026-10-12 to 2026-12-07 [`package.json`](../../package.json) therefore hel
 26 ended the cause: it ships `@semantic-release/commit-analyzer` 14 and
 `@semantic-release/release-notes-generator` 15, both built on writer 9. `package.json` now pins
 semantic-release 26, the preset at 10.4.1 and `@semantic-release/git` and `@semantic-release/github`,
-and deliberately not commit-analyzer or release-notes-generator: semantic-release loads plugins from
-the project root first, so a root pin of either would shadow the bundled version and pull writer 8
-back in. `npm ls conventional-changelog-writer --all` shows a single version.
+and deliberately not commit-analyzer or release-notes-generator. semantic-release 26 loads a plugin
+through `@semantic-release/core`, from the core's own install first and from the project only when
+that finds nothing; the walk up from the core reaches the project root before a copy nested under
+`node_modules/semantic-release`, so a root pin of either would shadow the bundled version and pull
+writer 8 back in. `npm ls conventional-changelog-writer --all` shows a single version.
 
 The **Release Tooling Check** job runs `make release-notes-check` on every pull request: an
-`npm install` and `npm audit signatures` exactly like the Semantic Release job, then
+`npm ci` and `npm audit signatures` exactly like the Semantic Release job, then
 [`hack/release-notes-check.mjs`](../../hack/release-notes-check.mjs), which loads the installed
-commit-analyzer and release-notes-generator with their configuration from
-[`.releaserc.json`](../../.releaserc.json), feeds them three synthetic commits and fails unless the
-release type is `minor` and both the feature and the fix appear in the notes. It asserts on the
-rendered entries rather than on exit status, because the empty-notes failure exits zero. It is a
+commit-analyzer and release-notes-generator the way `@semantic-release/core` does (it prints the
+version and path of each), runs them with their configuration from
+[`.releaserc.json`](../../.releaserc.json) on three synthetic commits and fails unless the release
+type is `minor` and the `Features` and `Bug Fixes` sections with both entries appear in the notes.
+It asserts on the rendered entries rather than on exit status, because the empty-notes failure
+exits zero. It is a
 required status check on `main`, so Renovate's automerge of an npm bump waits for it. Verified on
 2026-10-12: the target fails with the preset at 10.3.0 (no entries) and at 10.4.1 (`Missing
 helper`) under release-notes-generator 14.1.1 and passes at 9.3.1; on 2026-12-07 it passes with
-10.4.1 under the plugins semantic-release 26 ships.
+10.4.1 under the plugins semantic-release 26 ships, and fails with `Missing helper` once
+release-notes-generator 14.1.1 is pinned at the project root.
+
+**Both jobs install from [`package-lock.json`](../../package-lock.json) with `npm ci`.** Until
+2026-12-07 the repository had no lockfile, and both ran `npm install`, so every run resolved the
+semver ranges of the whole tree again: a release could load a transitive version that no pull
+request had checked, without any commit to this repository. With the lockfile the Semantic Release
+job installs exactly the tree the Release Tooling Check proved, and a change to that tree arrives
+only as a pull request that changes `package-lock.json`. Renovate writes the lockfile with npm 11
+(`constraints.npm` in [`renovate.json`](../../renovate.json)), the major the Node of `.nvmrc` bundles
+(26.14.0 ships npm 11.21.3): npm 12 up to 12.2.3 cannot write a lockfile for a tree that contains
+npm itself, which `@semantic-release/npm` pulls in (`EALLOWREMOTE`, npm/cli#9800). The constraint
+moves with the Node update that bundles npm 12.
 
 `.github/badges/coverage.json` is therefore a generated file that lives in git: written by CI,
 committed by semantic-release, and never hand-edited.
@@ -305,7 +322,7 @@ The other pinned versions, none of which is a Go version:
 | gosec, and the `golang.org/x/tools` it is built with | [`hack/tools/go.mod`](../../hack/tools/go.mod) | Renovate's gomod manager, restricted to those two by package rules: gosec in a pull request of its own, `golang.org/x/*` inside the Go version pull request; minor and patch automerge |
 | Node, an exact version | [`.nvmrc`](../../.nvmrc), read by both Node jobs of [`release.yml`](../../.github/workflows/release.yml) and, as a major, by `make release-notes-check` | Renovate's nvm manager; minor and patch automerge, major needs review ([why it is pinned](#node-is-pinned-in-nvmrc)) |
 | `aquasecurity/trivy-action`, and the Trivy it installs | the `container-malware-scan` job of [`release.yml`](../../.github/workflows/release.yml) | nobody, deliberately: both scans use `trivy-action@master`, so the action and the Trivy version it defaults to move with every commit to the action's `master`. A pin was tried and reverted on 2026-11-08, because Renovate cannot look up anything under `aquasecurity/`: the organization has an IP allow list, and GitHub rejects the GitHub App token `renovate.yml` runs with ("Although you appear to have the correct authorization credentials, the `aquasecurity` organization has an IP allow list enabled", seen in a `logLevel: debug` run of the workflow). A pinned tag or version would therefore never move. The Dependency Dashboard lists the action as a lookup failure for that reason, not because of the `master` ref. A local dry run with a personal token does not reproduce the rejection |
-| semantic-release, `@semantic-release/git`, `@semantic-release/github`, `conventional-changelog-conventionalcommits` — and deliberately not commit-analyzer or release-notes-generator, which semantic-release ships | [`package.json`](../../package.json) | Renovate's npm manager; minor and patch automerge, major needs review. A root pin of a bundled plugin shadows it, for the reason in [the release tooling section](#the-release-tooling-is-checked-before-the-merge) |
+| semantic-release, `@semantic-release/git`, `@semantic-release/github`, `conventional-changelog-conventionalcommits` — and deliberately not commit-analyzer or release-notes-generator, which semantic-release ships | [`package.json`](../../package.json), the full tree in [`package-lock.json`](../../package-lock.json) | Renovate's npm manager, which writes the lockfile with npm 11 (`constraints.npm`); minor and patch automerge, major needs review. A root pin of a bundled plugin shadows it, for the reason in [the release tooling section](#the-release-tooling-is-checked-before-the-merge) |
 | `ENVTEST_VERSION = release-0.24` | [`Makefile`](../../Makefile), under a `# renovate:` comment like the five above | by hand — the manager's regex captures `v[\d.]+` only, so the `release-N.NN` form never matches and the comment above it has no effect |
 | The runtime base `gcr.io/distroless/static-debian13:nonroot` | [`Containerfile`](../../Containerfile) | nobody, in two ways. The `nonroot` tag floats, so each build takes whatever distroless last published for it, with no digest Renovate could move. And the `-debianNN` suffix moves by hand: distroless builds only the current Debian release and stopped building debian12 on 2026-08-11, after which `static-debian12:nonroot` still pulled without error but kept the package set it had then. Up to v1.20.1 every image shipped the outdated `ca-certificates` and `tzdata` that way (`DLA-4845-1`, `DLA-4792-1`, `DLA-4854-1`). Check the distroless README for the current release before relying on the suffix |
 | The rclone image used by clone Jobs | the chart's [`values.yaml`](../../deploy/helm/stackit-s3-provisioner/values.yaml), and `DefaultCloneImage` in [`internal/controller/clone.go`](../../internal/controller/clone.go) as the fallback | Renovate, both of them: the chart value through the `helm-values` manager, `DefaultCloneImage` through a custom regex manager that exists to keep the fallback in step with the chart tag. The same manager moves the tag quoted as the default in the [README](../../README.md) reference and in [cloning.md](../operations/cloning.md), so all four land in one `renovate/rclone-rclone-1.x` pull request; until 2026-11-09 both pages were left on 1.75.0 after the bump to 1.76.0. The Makefile deliberately reads the image out of the rendered chart rather than pinning it a third time |
