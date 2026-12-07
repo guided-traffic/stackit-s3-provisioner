@@ -109,9 +109,14 @@ or newer"`. Both have one cause: from 10.0.0 the preset needs `conventional-chan
 while `@semantic-release/release-notes-generator` 14.1.1, the newest on 2026-10-12, still depends on
 writer `^8`.
 
-So [`package.json`](../../package.json) holds the preset at 9.3.1, the version every release up to
-v1.5.2 used, and a package rule in [`renovate.json`](../../renovate.json) caps it below 10. That cap
-does not lift itself: it comes off by hand once release-notes-generator depends on writer 9.
+From 2026-10-12 to 2026-12-07 [`package.json`](../../package.json) therefore held the preset at
+9.3.1 and a package rule in [`renovate.json`](../../renovate.json) capped it below 10. semantic-release
+26 ended the cause: it ships `@semantic-release/commit-analyzer` 14 and
+`@semantic-release/release-notes-generator` 15, both built on writer 9. `package.json` now pins
+semantic-release 26, the preset at 10.4.1 and `@semantic-release/git` and `@semantic-release/github`,
+and deliberately not commit-analyzer or release-notes-generator: semantic-release loads plugins from
+the project root first, so a root pin of either would shadow the bundled version and pull writer 8
+back in. `npm ls conventional-changelog-writer --all` shows a single version.
 
 The **Release Tooling Check** job runs `make release-notes-check` on every pull request: an
 `npm install` and `npm audit signatures` exactly like the Semantic Release job, then
@@ -122,7 +127,8 @@ release type is `minor` and both the feature and the fix appear in the notes. It
 rendered entries rather than on exit status, because the empty-notes failure exits zero. It is a
 required status check on `main`, so Renovate's automerge of an npm bump waits for it. Verified on
 2026-10-12: the target fails with the preset at 10.3.0 (no entries) and at 10.4.1 (`Missing
-helper`) and passes at 9.3.1.
+helper`) under release-notes-generator 14.1.1 and passes at 9.3.1; on 2026-12-07 it passes with
+10.4.1 under the plugins semantic-release 26 ships.
 
 `.github/badges/coverage.json` is therefore a generated file that lives in git: written by CI,
 committed by semantic-release, and never hand-edited.
@@ -299,7 +305,7 @@ The other pinned versions, none of which is a Go version:
 | gosec, and the `golang.org/x/tools` it is built with | [`hack/tools/go.mod`](../../hack/tools/go.mod) | Renovate's gomod manager, restricted to those two by package rules: gosec in a pull request of its own, `golang.org/x/*` inside the Go version pull request; minor and patch automerge |
 | Node, an exact version | [`.nvmrc`](../../.nvmrc), read by both Node jobs of [`release.yml`](../../.github/workflows/release.yml) and, as a major, by `make release-notes-check` | Renovate's nvm manager; minor and patch automerge, major needs review ([why it is pinned](#node-is-pinned-in-nvmrc)) |
 | `aquasecurity/trivy-action`, and the Trivy it installs | the `container-malware-scan` job of [`release.yml`](../../.github/workflows/release.yml) | nobody, deliberately: both scans use `trivy-action@master`, so the action and the Trivy version it defaults to move with every commit to the action's `master`. A pin was tried and reverted on 2026-11-08, because Renovate cannot look up anything under `aquasecurity/`: the organization has an IP allow list, and GitHub rejects the GitHub App token `renovate.yml` runs with ("Although you appear to have the correct authorization credentials, the `aquasecurity` organization has an IP allow list enabled", seen in a `logLevel: debug` run of the workflow). A pinned tag or version would therefore never move. The Dependency Dashboard lists the action as a lookup failure for that reason, not because of the `master` ref. A local dry run with a personal token does not reproduce the rejection |
-| `conventional-changelog-conventionalcommits`, held below 10 | [`package.json`](../../package.json) | Renovate's npm manager, capped by `allowedVersions: "<10"` in [`renovate.json`](../../renovate.json); the cap comes off by hand, for the reason in [the release tooling section](#the-release-tooling-is-checked-before-the-merge) |
+| semantic-release, `@semantic-release/git`, `@semantic-release/github`, `conventional-changelog-conventionalcommits` — and deliberately not commit-analyzer or release-notes-generator, which semantic-release ships | [`package.json`](../../package.json) | Renovate's npm manager; minor and patch automerge, major needs review. A root pin of a bundled plugin shadows it, for the reason in [the release tooling section](#the-release-tooling-is-checked-before-the-merge) |
 | `ENVTEST_VERSION = release-0.24` | [`Makefile`](../../Makefile), under a `# renovate:` comment like the five above | by hand — the manager's regex captures `v[\d.]+` only, so the `release-N.NN` form never matches and the comment above it has no effect |
 | The runtime base `gcr.io/distroless/static-debian13:nonroot` | [`Containerfile`](../../Containerfile) | nobody, in two ways. The `nonroot` tag floats, so each build takes whatever distroless last published for it, with no digest Renovate could move. And the `-debianNN` suffix moves by hand: distroless builds only the current Debian release and stopped building debian12 on 2026-08-11, after which `static-debian12:nonroot` still pulled without error but kept the package set it had then. Up to v1.20.1 every image shipped the outdated `ca-certificates` and `tzdata` that way (`DLA-4845-1`, `DLA-4792-1`, `DLA-4854-1`). Check the distroless README for the current release before relying on the suffix |
 | The rclone image used by clone Jobs | the chart's [`values.yaml`](../../deploy/helm/stackit-s3-provisioner/values.yaml), and `DefaultCloneImage` in [`internal/controller/clone.go`](../../internal/controller/clone.go) as the fallback | Renovate, both of them: the chart value through the `helm-values` manager, `DefaultCloneImage` through a custom regex manager that exists to keep the fallback in step with the chart tag. The same manager moves the tag quoted as the default in the [README](../../README.md) reference and in [cloning.md](../operations/cloning.md), so all four land in one `renovate/rclone-rclone-1.x` pull request; until 2026-11-09 both pages were left on 1.75.0 after the bump to 1.76.0. The Makefile deliberately reads the image out of the rendered chart rather than pinning it a third time |
