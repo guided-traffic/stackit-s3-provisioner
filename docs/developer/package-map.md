@@ -99,6 +99,7 @@ deploy/helm/stackit-s3-provisioner/   the chart — the supported install path
 hack/e2ecleanup/            sweep for cloud resources a crashed cloud e2e run left behind
 hack/tools/                 a separate Go module that only pins gosec for `make gosec`
 hack/release-notes-check.mjs  renders release notes with the installed semantic-release plugins
+hack/release-publish-check.mjs  runs a whole release against a local repository and a fake GitHub API
 test/integration/           envtest, build tag `integration`
 test/e2e/                   Kind, build tag `e2e`
 test/helm/                  chart render assertions, build tag `helm`
@@ -321,9 +322,10 @@ the scanner from it, and a nested module is outside `./...`, so no build, lint o
 root module sees it. Why gosec is built this way rather than installed at a tag is
 [build-and-release.md](build-and-release.md#gosec-is-built-from-a-tool-module).
 
-[`hack/release-notes-check.mjs`](../../hack/release-notes-check.mjs) is the only JavaScript in the
-repository and ships nowhere: `make release-notes-check` runs it in CI to prove, before a merge, that
-the installed semantic-release plugins still render release notes
+[`hack/release-notes-check.mjs`](../../hack/release-notes-check.mjs) and
+[`hack/release-publish-check.mjs`](../../hack/release-publish-check.mjs) are the only JavaScript in the
+repository and ship nowhere: `make release-notes-check` runs both in CI to prove, before a merge, that
+the installed semantic-release plugins still render release notes and still publish a release
 ([build-and-release.md](build-and-release.md#the-release-tooling-is-checked-before-the-merge)).
 
 The test tree, with the build tag each suite hides behind:
