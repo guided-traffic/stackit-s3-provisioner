@@ -73,7 +73,7 @@ func TestReconcileProvisioningErrorPaths(t *testing.T) {
 func TestTeardownErrorPaths(t *testing.T) {
 	ctx := context.Background()
 
-	provisionAndDelete := func(t *testing.T, e *testEnv, wipe bool) *s3v1.Bucket {
+	provisionAndDelete := func(t *testing.T, e *testEnv, wipe bool) {
 		t.Helper()
 		b := newBucketCR("team-a", "app-data")
 		b.Spec.WipeOnDelete = wipe
@@ -81,7 +81,6 @@ func TestTeardownErrorPaths(t *testing.T) {
 		if err := e.k8s.Delete(ctx, b); err != nil {
 			t.Fatal(err)
 		}
-		return b
 	}
 
 	cases := []struct {

@@ -129,12 +129,27 @@ version and path of each), runs them with their configuration from
 [`.releaserc.json`](../../.releaserc.json) on three synthetic commits and fails unless the release
 type is `minor` and the `Features` and `Bug Fixes` sections with both entries appear in the notes.
 It asserts on the rendered entries rather than on exit status, because the empty-notes failure
-exits zero. It is a
-required status check on `main`, so Renovate's automerge of an npm bump waits for it. Verified on
-2026-10-12: the target fails with the preset at 10.3.0 (no entries) and at 10.4.1 (`Missing
-helper`) under release-notes-generator 14.1.1 and passes at 9.3.1; on 2026-12-07 it passes with
-10.4.1 under the plugins semantic-release 26 ships, and fails with `Missing helper` once
-release-notes-generator 14.1.1 is pinned at the project root.
+exits zero.
+
+The second half of the target,
+[`hack/release-publish-check.mjs`](../../hack/release-publish-check.mjs), covers what the first leaves
+out: `@semantic-release/git` and `@semantic-release/github`, which push the badge commit and create the
+GitHub release. It runs the installed `semantic-release` with [`.releaserc.json`](../../.releaserc.json)
+from start to finish in a temporary repository. A `git` `insteadOf` rule sends the pushes for the real
+repository URL to a local bare repository, and `GITHUB_API_URL` points at a fake API on localhost, so
+the run needs no token and reaches nothing outside the machine. It fails unless exactly one published,
+non-draft release for `v1.1.0` with both entries arrives, the last commit on `main` is
+`chore(release): 1.1.0 [skip ci]` and changes only the badge, and the tag sits on that commit. Verified
+on 2026-12-21: it passes with semantic-release 26.0.2, git 11.0.1 and github 12.0.11 and with 26.0.3,
+12.0.0 and 13.0.2, and fails when the git plugin is patched to commit nothing, the github plugin to
+throw, or the release to be a draft.
+
+The job is a required status check on `main`, so Renovate's automerge of an npm bump, majors
+included, waits for both halves. Verified on 2026-10-12, before the second half existed: the target
+fails with the preset at 10.3.0 (no entries) and at 10.4.1 (`Missing helper`) under
+release-notes-generator 14.1.1 and passes at 9.3.1; on 2026-12-07 it passes with 10.4.1 under the
+plugins semantic-release 26 ships, and fails with `Missing helper` once release-notes-generator
+14.1.1 is pinned at the project root.
 
 **Both jobs install from [`package-lock.json`](../../package-lock.json) with `npm ci`.** Until
 2026-12-07 the repository had no lockfile, and both ran `npm install`, so every run resolved the
@@ -145,7 +160,16 @@ only as a pull request that changes `package-lock.json`. Renovate writes the loc
 (`constraints.npm` in [`renovate.json`](../../renovate.json)), the major the Node of `.nvmrc` bundles
 (26.14.0 ships npm 11.21.3): npm 12 up to 12.2.3 cannot write a lockfile for a tree that contains
 npm itself, which `@semantic-release/npm` pulls in (`EALLOWREMOTE`, npm/cli#9800). The constraint
-moves with the Node update that bundles npm 12.
+moves by hand, with the Node update that bundles npm 12: Renovate also reads `renovate.json` as a
+package file and proposed `^12.0.0` for it on 2026-12-08, green, because no check uses the constraint.
+A package rule switches that one update off.
+
+**semantic-release and its plugins move in one pull request, majors included** (`separateMajorMinor:
+false` for `semantic-release` and `@semantic-release/*`). semantic-release depends on
+`@semantic-release/github` itself: 26.0.3 requires version 13 while `package.json` still pinned 12, and
+with the major waiting in a pull request of its own, npm 11 wrote a lockfile without
+`@semantic-release/commit-analyzer`, which `npm ci` rejected. With all three moved together the
+lockfile is complete (both cases reproduced on 2026-12-21).
 
 `.github/badges/coverage.json` is therefore a generated file that lives in git: written by CI,
 committed by semantic-release, and never hand-edited.
@@ -167,9 +191,10 @@ the 24 binary does not (verified on 2026-11-08 by comparing the two binaries fro
 `actions/node-versions`); the self-hosted runner image does not ship that library, so setup-node's
 version probe exits with code 127. Both jobs therefore install `libatomic1` before setup-node.
 
-Renovate moves `.nvmrc` through its nvm manager: minor and patch automerge behind the Release
-Tooling Check, a major waits for review, and both use the commit type `chore`, so a Node bump does
-not cut a release of an unchanged operator.
+Renovate moves `.nvmrc` through its nvm manager. Every update, a major included, automerges behind the
+Release Tooling Check, which installs exactly that version, and uses the commit type `chore`, so a Node
+bump does not cut a release of an unchanged operator. After a Node major, `constraints.npm` in
+[`renovate.json`](../../renovate.json) may have to follow by hand, as described above.
 
 ### `make generate-all` is a merge gate
 
@@ -305,6 +330,16 @@ A package rule in [`renovate.json`](../../renovate.json) therefore disables upda
 module paths. They still move — `gomodTidy` raises them whenever a `k8s.io/*` bump lifts the minimum
 version — but only as a consequence of the release line, never ahead of it.
 
+**A Kubernetes minor arrives through controller-runtime.** controller-runtime compiles against one
+Kubernetes minor and supports the next only in a release of its own: Kubernetes v0.37.0 is from
+2026-08-26, controller-runtime v0.25.0, the first to require it, from 2026-09-03. v0.38.0, from
+2026-12-16, moved to `structured-merge-diff/v7`, and controller-runtime v0.25.3, the newest on
+2026-12-21, does not compile against it. Renovate had put v0.38.0 into the group's pull request, where
+it stayed red and would have held back every other update of the group. Two package rules therefore
+switch minor updates of `k8s.io/*` off and look patches up separately (`separateMinorPatch`), so the
+patches of the current line keep arriving. The next minor comes with the controller-runtime release
+that requires it: `go get` raises `k8s.io/*` to the versions in its `go.mod`, in the same pull request.
+
 **Security note.** Switching those updates off means a fix published in one of the three no longer
 arrives on its own. What catches it instead is the vulnerability job: `make vuln` runs govulncheck on every pull
 request and fails the pipeline if our code calls a known vulnerability, in a direct or an indirect
@@ -318,22 +353,41 @@ The other pinned versions, none of which is a Go version:
 | `ENVTEST_K8S_VERSION = 1.33.0` | [`Makefile`](../../Makefile) | by hand |
 | `k8s.io/kube-openapi`, `k8s.io/utils`, `sigs.k8s.io/json`, each a pseudo-version | [`go.mod`](../../go.mod) | `go mod tidy`, only when a `k8s.io/*` release raises the minimum — Renovate is switched off for these three module paths, for the reason above |
 | `KUBERNETES_VERSION: '1.33.4'` — the kubectl and Kind node image of the e2e job | [`release.yml`](../../.github/workflows/release.yml) | by hand |
-| `KUSTOMIZE_VERSION`, `CONTROLLER_GEN_VERSION`, `GOLANGCI_LINT_VERSION`, `GOCYCLO_VERSION`, `GOVULNCHECK_VERSION` | [`Makefile`](../../Makefile), each under a `# renovate:` comment | the Makefile custom regex manager; minor and patch automerge, major needs review. A controller-gen bump cannot automerge in practice: it fails the [merge gate](#make-generate-all-is-a-merge-gate) until it is regenerated |
-| gosec, and the `golang.org/x/tools` it is built with | [`hack/tools/go.mod`](../../hack/tools/go.mod) | Renovate's gomod manager, restricted to those two by package rules: gosec in a pull request of its own, `golang.org/x/*` inside the Go version pull request; minor and patch automerge |
-| Node, an exact version | [`.nvmrc`](../../.nvmrc), read by both Node jobs of [`release.yml`](../../.github/workflows/release.yml) and, as a major, by `make release-notes-check` | Renovate's nvm manager; minor and patch automerge, major needs review ([why it is pinned](#node-is-pinned-in-nvmrc)) |
+| `KUSTOMIZE_VERSION`, `CONTROLLER_GEN_VERSION`, `GOLANGCI_LINT_VERSION`, `GOCYCLO_VERSION`, `GOVULNCHECK_VERSION` | [`Makefile`](../../Makefile), each under a `# renovate:` comment | the Makefile custom regex manager. A controller-gen bump cannot automerge in practice: it fails the [merge gate](#make-generate-all-is-a-merge-gate) until it is regenerated |
+| gosec, and the `golang.org/x/tools` it is built with | [`hack/tools/go.mod`](../../hack/tools/go.mod) | Renovate's gomod manager, restricted to those two by package rules: gosec in a pull request of its own, `golang.org/x/*` inside the Go version pull request |
+| Node, an exact version | [`.nvmrc`](../../.nvmrc), read by both Node jobs of [`release.yml`](../../.github/workflows/release.yml) and, as a major, by `make release-notes-check` | Renovate's nvm manager ([why it is pinned](#node-is-pinned-in-nvmrc)) |
 | `aquasecurity/trivy-action`, and the Trivy it installs | the `container-malware-scan` job of [`release.yml`](../../.github/workflows/release.yml) | nobody, deliberately: both scans use `trivy-action@master`, so the action and the Trivy version it defaults to move with every commit to the action's `master`. A pin was tried and reverted on 2026-11-08, because Renovate cannot look up anything under `aquasecurity/`: the organization has an IP allow list, and GitHub rejects the GitHub App token `renovate.yml` runs with ("Although you appear to have the correct authorization credentials, the `aquasecurity` organization has an IP allow list enabled", seen in a `logLevel: debug` run of the workflow). A pinned tag or version would therefore never move. The Dependency Dashboard lists the action as a lookup failure for that reason, not because of the `master` ref. A local dry run with a personal token does not reproduce the rejection |
-| semantic-release, `@semantic-release/git`, `@semantic-release/github`, `conventional-changelog-conventionalcommits` — and deliberately not commit-analyzer or release-notes-generator, which semantic-release ships | [`package.json`](../../package.json), the full tree in [`package-lock.json`](../../package-lock.json) | Renovate's npm manager, which writes the lockfile with npm 11 (`constraints.npm`); minor and patch automerge, major needs review. A root pin of a bundled plugin shadows it, for the reason in [the release tooling section](#the-release-tooling-is-checked-before-the-merge) |
+| semantic-release, `@semantic-release/git`, `@semantic-release/github`, `conventional-changelog-conventionalcommits` — and deliberately not commit-analyzer or release-notes-generator, which semantic-release ships | [`package.json`](../../package.json), the full tree in [`package-lock.json`](../../package-lock.json) | Renovate's npm manager, which writes the lockfile with npm 11 (`constraints.npm`); semantic-release and `@semantic-release/*` in one pull request. A root pin of a bundled plugin shadows it, for the reason in [the release tooling section](#the-release-tooling-is-checked-before-the-merge) |
 | `ENVTEST_VERSION = release-0.24` | [`Makefile`](../../Makefile), under a `# renovate:` comment like the five above | by hand — the manager's regex captures `v[\d.]+` only, so the `release-N.NN` form never matches and the comment above it has no effect |
 | The runtime base `gcr.io/distroless/static-debian13:nonroot` | [`Containerfile`](../../Containerfile) | nobody, in two ways. The `nonroot` tag floats, so each build takes whatever distroless last published for it, with no digest Renovate could move. And the `-debianNN` suffix moves by hand: distroless builds only the current Debian release and stopped building debian12 on 2026-08-11, after which `static-debian12:nonroot` still pulled without error but kept the package set it had then. Up to v1.20.1 every image shipped the outdated `ca-certificates` and `tzdata` that way (`DLA-4845-1`, `DLA-4792-1`, `DLA-4854-1`). Check the distroless README for the current release before relying on the suffix |
-| The rclone image used by clone Jobs | the chart's [`values.yaml`](../../deploy/helm/stackit-s3-provisioner/values.yaml), and `DefaultCloneImage` in [`internal/controller/clone.go`](../../internal/controller/clone.go) as the fallback | Renovate, both of them: the chart value through the `helm-values` manager, `DefaultCloneImage` through a custom regex manager that exists to keep the fallback in step with the chart tag. The same manager moves the tag quoted as the default in the [README](../../README.md) reference and in [cloning.md](../operations/cloning.md), so all four land in one `renovate/rclone-rclone-1.x` pull request; until 2026-11-09 both pages were left on 1.75.0 after the bump to 1.76.0. The Makefile deliberately reads the image out of the rendered chart rather than pinning it a third time |
+| The rclone image used by clone Jobs | the chart's [`values.yaml`](../../deploy/helm/stackit-s3-provisioner/values.yaml), and `DefaultCloneImage` in [`internal/controller/clone.go`](../../internal/controller/clone.go) as the fallback | Renovate, both of them: the chart value through the `helm-values` manager, `DefaultCloneImage` through a custom regex manager that exists to keep the fallback in step with the chart tag. The same manager moves the tag quoted as the default in the [README](../../README.md) reference and in [cloning.md](../operations/cloning.md), so all four land in one `renovate/rclone-rclone-1.x` pull request; a major waits for review, because no required check starts the image; until 2026-11-09 both pages were left on 1.75.0 after the bump to 1.76.0. The Makefile deliberately reads the image out of the rendered chart rather than pinning it a third time |
 
 ### How a Renovate pull request reaches `main`
 
-[`renovate.yml`](../../.github/workflows/renovate.yml) runs every night at 02:00 UTC and on
-`workflow_dispatch`. A pull request whose rule sets `automerge` gets GitHub's auto-merge armed
-(`platformAutomerge`), so GitHub squashes it the moment the eleven required checks pass; the `main`
-ruleset does not require the branch to be up to date, so a green pull request never waits for a
-rebase.
+[`renovate.yml`](../../.github/workflows/renovate.yml) runs once a day and on `workflow_dispatch`. It is
+scheduled for 02:00 Europe/Berlin, but GitHub starts it hours later: between 05:53 and 06:51 UTC on
+2026-12-20 and 2026-12-21.
+
+**Every update automerges, majors included**: `automerge` is set at the top level of
+[`renovate.json`](../../renovate.json), not per manager, so a manager added later follows the same
+policy. Renovate arms GitHub's auto-merge (`platformAutomerge`), and GitHub squashes the pull request
+the moment the eleven required checks pass; the `main` ruleset does not require the branch to be up to
+date, so a green pull request never waits for a rebase. Until 2026-12-21 majors of everything but
+GitHub Actions waited for a review, and two of them sat green and unmerged for weeks.
+
+Automerge is only as good as the required checks, so an update that no required check exercises is an
+exception with its own package rule:
+
+| Exception | What happens instead | Why |
+|---|---|---|
+| A major of `rclone/rclone` | the pull request waits for a review | no required check starts the image: the e2e job runs without the cloud, and the clone Job is simulated in the other suites. The minor and patch updates that do automerge have the same gap |
+| The `npm` constraint in `renovate.json` | no pull request; by hand | no check uses it ([above](#the-release-tooling-is-checked-before-the-merge)) |
+| A minor of `k8s.io/*` | arrives with controller-runtime | it does not compile before that ([above](#the-untagged-kubernetes-modules-move-with-the-release-line-not-on-their-own)) |
+
+**A red pull request is assigned.** `assignees` names the maintainer, and Renovate assigns an
+automerging pull request only when it finds its checks red (`assignAutomerge` stays at its default,
+`false`), so GitHub's assignment notification means that an update needs a hand. Renovate looks at the
+checks when it runs, so the assignment comes with the next daily run, not with the failure.
 
 `rebaseWhen` is left at Renovate's default, `auto`. Read in Renovate 44's source, `auto` resolves
 per branch: to `behind-base-branch` when the branch automerges, to `conflicted` otherwise. It would
@@ -343,8 +397,8 @@ also pick `behind-base-branch` for a base branch that must be up to date before 
 - An **automerge** pull request that is behind `main` is rebased on the next run, which reruns
   every check. A pull request that went red on something transient — a runner that "lost
   communication with the server", seen on 2026-11-05 — heals on the first run after `main` has moved.
-- A pull request that **needs review** (a major update of anything but a GitHub Action) is rebased
-  only when it conflicts, so it is not rebuilt every night while it waits.
+- A pull request that **needs review** (a major of rclone) is rebased only when it conflicts, so it is
+  not rebuilt every night while it waits.
 - **Renovate never reruns failed checks on an unchanged branch.** If `main` has not moved, a red
   automerge pull request stays red; `gh run rerun --failed` or the rebase checkbox in the pull
   request description restarts it.
@@ -354,10 +408,11 @@ pull request only once it conflicted with `main`.
 
 ## What is wrong today
 
-- **Nobody is told when a Renovate pull request goes red.** A failed required check leaves the pull
-  request open with auto-merge armed, and no workflow in this repository reports it. From 2026-11-02
-  to 2026-11-08 all six open Renovate pull requests sat red on the same failing check, and that was
-  found by looking.
+- **A red Renovate pull request is reported up to a day late.** The assignment that reports it is made
+  by the next daily run ([above](#how-a-renovate-pull-request-reaches-main)), and a red run on `main`
+  after the merge is not reported by it at all. Until 2026-12-21 there was no report of any kind: from
+  2026-11-02 to 2026-11-08 all six open Renovate pull requests sat red on the same failing check, and
+  that was found by looking.
 - **The Container Malware Scan floats.** `trivy-action@master` changes the scanner under a pull
   request that changes nothing, in a required check — the failure mode that pinning Node removed from
   the Release Tooling Check. It stays that way because a pin cannot be maintained
@@ -366,10 +421,11 @@ pull request only once it conflicted with `main`.
 - **A fixed base image reaches users only with an unrelated release.** The base is not pinned to a
   digest, so a distroless rebuild changes nothing in the tree. No pull request and no release follow
   from it, and the fix ships only when some other `fix:` or `feat:` commit cuts the next release.
-- **The Release Tooling Check covers analysis and notes, not publishing.** It never calls
-  `@semantic-release/github` or `@semantic-release/git`, because both need a token with write access
-  and a real tag. A bump that breaks authentication, the GitHub release or the badge commit still
-  shows up only as a red Semantic Release job on `main`, after the merge.
+- **The Release Tooling Check publishes against a fake.** The GitHub API it talks to answers two
+  requests with fixed data, and the push goes to a local repository. A bump that breaks against the real
+  GitHub alone, such as a change in how the App token authenticates or an additional API call that
+  needs another permission, still shows up only as a red Semantic Release job on `main`, after the
+  merge.
 - **Releases v1.5.3 to v1.19.15 keep their empty notes.** The fix applies to the next release on;
   nothing rewrites the notes of the 71 releases already published.
 - **Nothing type-checks the build-tagged suites**, because every lint and vet target is untagged.

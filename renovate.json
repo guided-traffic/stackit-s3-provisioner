@@ -2,22 +2,28 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
     "config:recommended",
-    ":semanticCommits",
-    ":automergeDigest"
+    ":semanticCommits"
   ],
   "schedule": ["at any time"],
   "timezone": "Europe/Berlin",
   "labels": [
     "dependencies"
   ],
+  "automerge": true,
   "platformAutomerge": true,
   "automergeType": "pr",
   "automergeStrategy": "squash",
   "ignoreTests": false,
+  "assignees": [
+    "hans-fischer"
+  ],
   "prConcurrentLimit": 0,
   "prHourlyLimit": 0,
   "branchConcurrentLimit": 0,
-  "description": "constraints.npm: Renovate writes package-lock.json with npm 11, the major the Node.js of .nvmrc bundles and CI runs. Without it Renovate takes the newest npm, and npm 12 up to 12.2.3 refuses the registry tarball of every package with bundleDependencies (npm itself, which semantic-release 26 pulls in) with EALLOWREMOTE while it writes a lockfile (npm/cli#9800), so the pull request arrives without its lockfile and npm ci fails. Move it with the Node.js update that bundles npm 12.",
+  "description": [
+    "automerge: every update merges on its own once the required checks of the main ruleset pass, majors included; a package rule names each exception. assignees: Renovate assigns them to an automerging pull request only when it finds its checks red, so an assignment is the message that an update needs a hand.",
+    "constraints.npm: Renovate writes package-lock.json with npm 11, the major the Node.js of .nvmrc bundles and CI runs. Without it Renovate takes the newest npm, and npm 12 up to 12.2.3 refuses the registry tarball of every package with bundleDependencies (npm itself, which semantic-release 26 pulls in) with EALLOWREMOTE while it writes a lockfile (npm/cli#9800), so the pull request arrives without its lockfile and npm ci fails. Move it with the Node.js update that bundles npm 12."
+  ],
   "constraints": {
     "npm": "^11"
   },
@@ -46,31 +52,6 @@
       "groupSlug": "go-version"
     },
     {
-      "description": "Go version: automerge minor and patch updates after CI passes",
-      "matchDatasources": [
-        "golang-version"
-      ],
-      "matchUpdateTypes": [
-        "minor",
-        "patch"
-      ],
-      "automerge": true
-    },
-    {
-      "description": "Go version: require manual review for major updates",
-      "matchDatasources": [
-        "golang-version"
-      ],
-      "matchUpdateTypes": [
-        "major"
-      ],
-      "automerge": false,
-      "labels": [
-        "dependencies",
-        "major-update"
-      ]
-    },
-    {
       "description": "Go version: the golang builder image in the Containerfile moves only with the Go version group, through the custom regex manager on the golang-version datasource. Switch off the docker datasource's own lookup of the same image, which otherwise opened a separate pull request for the same line and could merge it before or after the group",
       "matchDatasources": [
         "docker"
@@ -89,39 +70,6 @@
         "indirect"
       ],
       "enabled": true
-    },
-    {
-      "description": "Go modules: automerge minor and patch updates after CI passes",
-      "matchManagers": [
-        "gomod"
-      ],
-      "matchDepTypes": [
-        "require",
-        "indirect"
-      ],
-      "matchUpdateTypes": [
-        "minor",
-        "patch",
-        "digest"
-      ],
-      "automerge": true
-    },
-    {
-      "description": "Go modules: require manual review for major updates on direct requires",
-      "matchManagers": [
-        "gomod"
-      ],
-      "matchDepTypes": [
-        "require"
-      ],
-      "matchUpdateTypes": [
-        "major"
-      ],
-      "automerge": false,
-      "labels": [
-        "dependencies",
-        "major-update"
-      ]
     },
     {
       "description": "Tool module hack/tools exists only to build gosec, so its go.mod is gosec's own dependency graph and Renovate leaves it alone - except for the two entries in the next rule",
@@ -155,155 +103,44 @@
       "enabled": false
     },
     {
-      "description": "Docker base images (non-Go): automerge minor and patch updates",
-      "matchManagers": [
-        "dockerfile"
-      ],
-      "matchUpdateTypes": [
-        "minor",
-        "patch",
-        "digest"
-      ],
-      "automerge": true
-    },
-    {
-      "description": "Docker base images: require manual review for major updates",
-      "matchManagers": [
-        "dockerfile"
+      "description": "rclone: the one major update that waits for a review. No required check starts the rclone image - the clone Job is only simulated there, the suite that runs it needs a real STACKIT project - so a major with changed flags or exit codes would be green and break cloning for users",
+      "matchPackageNames": [
+        "rclone/rclone"
       ],
       "matchUpdateTypes": [
         "major"
       ],
-      "automerge": false,
-      "labels": [
-        "dependencies",
+      "automerge": false
+    },
+    {
+      "description": "Major updates automerge like every other update once the required checks pass; the label only makes them easy to find afterwards",
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "addLabels": [
         "major-update"
       ]
     },
     {
-      "description": "GitHub Actions: automerge minor and patch updates",
+      "description": "The npm constraint of this file is not a dependency to keep current: it names the npm major that the Node.js of .nvmrc bundles. Renovate's renovate-config manager would raise it to npm 12, no check uses the constraint, and the pull request would be green although the next lockfile it writes could be broken. Move it by hand with the Node.js update that bundles npm 12",
       "matchManagers": [
-        "github-actions"
+        "renovate-config"
       ],
-      "matchUpdateTypes": [
-        "minor",
-        "patch",
-        "digest"
+      "matchDepNames": [
+        "npm"
       ],
-      "automerge": true
+      "enabled": false
     },
     {
-      "description": "GitHub Actions: automerge major updates after CI passes",
-      "matchManagers": [
-        "github-actions"
-      ],
-      "matchUpdateTypes": [
-        "major"
-      ],
-      "automerge": true
-    },
-    {
-      "description": "Helm charts: automerge minor and patch updates",
-      "matchManagers": [
-        "helm-values",
-        "helmv3"
-      ],
-      "matchUpdateTypes": [
-        "minor",
-        "patch"
-      ],
-      "automerge": true
-    },
-    {
-      "description": "Helm charts: require manual review for major updates",
-      "matchManagers": [
-        "helm-values",
-        "helmv3"
-      ],
-      "matchUpdateTypes": [
-        "major"
-      ],
-      "automerge": false,
-      "labels": [
-        "dependencies",
-        "major-update"
-      ]
-    },
-    {
-      "description": "npm (package.json, semantic-release and its plugins): automerge minor and patch updates. Without this rule every npm pull request waits for a manual merge, and because branchConcurrentLimit counts open branches, a few of them waiting is enough to hold back every other update",
+      "description": "semantic-release and its plugins move in one pull request, majors included: semantic-release depends on @semantic-release/github itself. 26.0.3 requires version 13 of it, package.json still pinned 12, and with the major held back in a pull request of its own npm wrote a lockfile that npm ci rejected",
       "matchManagers": [
         "npm"
       ],
-      "matchUpdateTypes": [
-        "minor",
-        "patch"
+      "matchPackageNames": [
+        "semantic-release",
+        "@semantic-release/**"
       ],
-      "automerge": true
-    },
-    {
-      "description": "npm: require manual review for major updates",
-      "matchManagers": [
-        "npm"
-      ],
-      "matchUpdateTypes": [
-        "major"
-      ],
-      "automerge": false,
-      "labels": [
-        "dependencies",
-        "major-update"
-      ]
-    },
-    {
-      "description": "Node (.nvmrc, installed by the Release Tooling Check and Semantic Release jobs, and the major make release-notes-check expects locally): automerge minor and patch updates. The Release Tooling Check installs exactly this version and is a required check, so a Node release that breaks the release tooling, or no longer starts on the runner image, stays red instead of merging",
-      "matchManagers": [
-        "nvm"
-      ],
-      "matchUpdateTypes": [
-        "minor",
-        "patch"
-      ],
-      "automerge": true
-    },
-    {
-      "description": "Node: require manual review for major updates. Node 26 was the first line whose binary links libatomic.so.1, which the runner image does not ship; a major is where a change like that lands",
-      "matchManagers": [
-        "nvm"
-      ],
-      "matchUpdateTypes": [
-        "major"
-      ],
-      "automerge": false,
-      "labels": [
-        "dependencies",
-        "major-update"
-      ]
-    },
-    {
-      "description": "Makefile-pinned Go tools (custom regex manager): automerge minor and patch updates",
-      "matchManagers": [
-        "custom.regex"
-      ],
-      "matchUpdateTypes": [
-        "minor",
-        "patch",
-        "digest"
-      ],
-      "automerge": true
-    },
-    {
-      "description": "Makefile-pinned Go tools (custom regex manager): require manual review for major updates",
-      "matchManagers": [
-        "custom.regex"
-      ],
-      "matchUpdateTypes": [
-        "major"
-      ],
-      "automerge": false,
-      "labels": [
-        "dependencies",
-        "major-update"
-      ]
+      "separateMajorMinor": false
     },
     {
       "description": "Group Kubernetes-related Go dependencies",
@@ -318,6 +155,29 @@
       ]
     },
     {
+      "description": "k8s.io/*: look for patch releases separately from minor ones, so that the next rule can hold back a minor without hiding the patches of the current line",
+      "matchManagers": [
+        "gomod"
+      ],
+      "matchPackageNames": [
+        "/^k8s\\.io//"
+      ],
+      "separateMinorPatch": true
+    },
+    {
+      "description": "k8s.io/*: a new Kubernetes minor arrives through controller-runtime, not ahead of it. controller-runtime compiles against one Kubernetes minor and follows it days to weeks later; until then the bump does not build (v0.38.0 moved to structured-merge-diff/v7, controller-runtime v0.25.3 is on v6) and blocks every other update of the group. The controller-runtime release that supports the new minor requires it in its own go.mod, so go get raises k8s.io/* in that pull request",
+      "matchManagers": [
+        "gomod"
+      ],
+      "matchPackageNames": [
+        "/^k8s\\.io//"
+      ],
+      "matchUpdateTypes": [
+        "minor"
+      ],
+      "enabled": false
+    },
+    {
       "description": "Kubernetes ecosystem modules that carry no semver tag are versioned by the Kubernetes release line, not by themselves: every k8s.io/* release pins one pseudo-version of each, and only that combination is compiled upstream. Renovate sees pseudo-version updates as digests and would walk them to the newest master commit, which compiles against Kubernetes master alone - kube-openapi moved pkg/schemaconv to sigs.k8s.io/structured-merge-diff/v7 while k8s.io/apimachinery v0.37.0 still expects v6, and six of the eleven CI jobs went red on that one type mismatch. Because the group rule above matches them, one unbumpable module also blocks every other Kubernetes update in the same pull request. They now move only when a k8s.io/* release raises the minimum version and go mod tidy follows. Trade-off: a security fix in one of them no longer arrives on its own; govulncheck runs on every pull request and turns CI red if our code calls such a vulnerability, and the pin can then be raised by hand.",
       "matchManagers": [
         "gomod"
@@ -330,9 +190,10 @@
       "enabled": false
     },
     {
-      "description": "Use 'fix' instead of 'chore' for dependency updates",
+      "description": "Use 'fix' instead of 'chore' for dependency updates, majors included: they merge without anyone retitling them, and a chore commit would keep them out of the next release",
       "semanticCommitType": "fix",
       "matchUpdateTypes": [
+        "major",
         "minor",
         "patch",
         "digest",
